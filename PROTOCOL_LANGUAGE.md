@@ -79,6 +79,12 @@ These limits come from the device documentation: when designing a protocol, BioB
 searches the documentation for the device's specifications (volume range and resolution, well
 working volume, dead volume) and the LLM must declare every documented limit.
 
+## Export to other languages
+
+The **Export** menu writes the checked protocol in pythonLab (`biobot/exporters.py`, via
+`/protocol/export_as`), deterministically and without an LLM. The program keeps its structure: loops stay
+`for` loops, parameters stay variables and formulas stay expressions; wells keep BioBot's notation.
+
 ## Workflow
 
 ![BioBot simulator-centred workflow](docs/protocol_workflow.png)

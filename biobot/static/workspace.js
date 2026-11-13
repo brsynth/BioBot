@@ -8,6 +8,7 @@
   const saveButton = document.getElementById("protocol-save-btn");
   const downloadButton = document.getElementById("protocol-download-btn");
   const actions = document.getElementById("protocol-actions");
+  const exportMenu = document.getElementById("protocol-export");
   const notice = document.getElementById("protocol-notice");
   const chats = new Map();
   let selectedDevice = "", protocolName = "", sourceProtocol = null, creating = null, deviceRequest = null, pageVersion = 0;
@@ -251,6 +252,7 @@
     const protocol = window.getWorkspaceProtocol?.();
     const disabled = !protocol?.code || protocol.pending || isTyping;
     copyButton.disabled = disabled; saveButton.disabled = disabled || !!libraryProtocol;
+    for (const button of exportMenu.querySelectorAll("button")) button.disabled = disabled;
     // The code must match the deck: unapplied edits make it stale (Generate enabled, its icons greyed); undoing them restores both.
     downloadButton.disabled = !protocol?.code || isTyping || exportRunning || protocol.invalid
       || (protocol.pending && !protocol.edited) || (exportReady && !protocol.edited);
@@ -633,11 +635,30 @@
   actions.addEventListener("click", event => {
     if (event.target.closest("button")) actions.open = false;
   });
+  // Export to another language: translated on the server from the checked protocol, no LLM.
+  exportMenu.addEventListener("click", async event => {
+    const format = event.target.closest("button")?.dataset.exportFormat;
+    if (!format) return;
+    exportMenu.open = false;
+    try {
+      const response = await fetch("/protocol/export_as", {method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({protocol: window.getWorkspaceProtocol()?.code, format})});
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "Export failed.");
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(new Blob([data.code], {type: "text/x-python"}));
+      link.download = `${(protocolName || "protocol").replace(/[\\/:*?"<>|]/g, "_")}_${format}${data.ext}`;
+      document.body.appendChild(link); link.click(); link.remove();
+      setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    } catch (error) { showNotice(`Could not export: ${error.message}`); }
+  });
+  exportMenu.addEventListener("keydown", event => { if (event.key === "Escape") exportMenu.open = false; });
   actions.addEventListener("keydown", event => {
     if (event.key === "Escape") actions.open = false;
   });
   document.addEventListener?.("click", event => {
     if (!actions.contains(event.target)) actions.open = false;
+    if (!exportMenu.contains(event.target)) exportMenu.open = false;
   });
   saveButton.addEventListener("click", () => {
     nameInput.value = protocolName;

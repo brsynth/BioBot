@@ -526,3 +526,7 @@ body:not(.landing) .device-bubbles {display:none}
 #stop-btn[hidden] {display:none}
 #stop-btn:not([hidden]) + #send-btn {margin-left:6px}
 #send-btn:disabled {opacity:.4; cursor:default}
+.export-menu {position:relative; align-self:center}
+.export-menu > summary {list-style:none}
+.export-menu > summary::-webkit-details-marker {display:none}
+.export-menu .protocol-actions-menu {top:auto; bottom:calc(100% + 8px); width:160px}

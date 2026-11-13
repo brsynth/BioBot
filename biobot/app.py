@@ -1575,6 +1575,20 @@ def export_protocol():
     return jsonify(reply)
 
 
+@app.route("/protocol/export_as", methods=["POST"])
+def export_protocol_as():
+    """The protocol in another lab-automation language (pythonLab), translated without an LLM."""
+    import exporters, protocol_lang
+    if not session.get("user"):
+        return jsonify({"error": "Not logged in"}), 403
+    data = request.get_json(silent=True) or {}
+    try:
+        code, ext = exporters.export(data.get("protocol") or "", data.get("format"))
+    except protocol_lang.ProtocolError as error:
+        return jsonify({"error": str(error)}), 400
+    return jsonify({"code": code, "ext": ext})
+
+
 @app.route("/protocol/exports", methods=["GET"])
 def running_exports():
     """Chats whose code is being generated, for the activity dots in the chat history."""
