@@ -1386,13 +1386,14 @@ function _bindDeckArea(area, id, pos) {
     if (movable) { _hideDeckTooltip(); _showSelector(id, pos.labware); }
   });
   area.draggable = movable;
-  let dragFromContents = false;
+  // Wells remain clickable, but must also initiate their parent's native drag (including in Safari).
+  if (movable) area.querySelectorAll(".deck-well").forEach(well => { well.draggable = true; });
+  let dragFromControl = false;
   area.addEventListener("pointerdown", event => {
-    dragFromContents = !!event.target.closest(".slot-mini-grid, .deck-plate-grid-wrapper, button");
-    if (dragFromContents && !event.target.closest("button")) event.preventDefault();
+    dragFromControl = !!event.target.closest("button, input, select, textarea, a") && !event.target.closest(".deck-well");
   });
   area.addEventListener("dragstart", event => {
-    if (!movable || dragFromContents) { event.preventDefault(); return; }
+    if (!movable || dragFromControl) { event.preventDefault(); return; }
     _hideDeckTooltip();
     _draggedDeckArea = String(id);
     event.dataTransfer.setData("text/plain", String(id));

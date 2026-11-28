@@ -632,19 +632,31 @@ test('dragging hardware preserves geometry and variables and tracks the code upd
   assert.equal(w.requests.length, 0);
 });
 
-test('plate dragging starts only outside the well grid and controls', () => {
+test('plate surfaces and wells allow dragging while separate controls stay clickable', () => {
   const w=setup();
   const plate=w.context._createSlot({id:'a',labware:'plate_api',type:'plate'});
-  let blocked=0, started=0;
+  let blocked=0,started=0;
   const drag={preventDefault(){blocked++;},dataTransfer:{setData(){started++;}}};
-  const grid={closest:selector=>selector==='button' ? null : {}};
-  plate.events.pointerdown({target:grid,preventDefault(){}});
-  plate.events.dragstart(drag);
-  assert.equal(blocked,1);
-  assert.equal(started,0);
-  plate.events.pointerdown({target:{closest:()=>null},preventDefault(){}});
-  plate.events.dragstart(drag);
+  const body={closest:()=>null};
+  plate.events.pointerdown({target:body});plate.events.dragstart(drag);
   assert.equal(started,1);
+  const well={closest:selector=>selector==='.deck-well' || selector==='button, input, select, textarea, a' ? {} : null};
+  plate.events.pointerdown({target:well});plate.events.dragstart(drag);
+  assert.equal(started,2);assert.equal(blocked,0);
+  const control={closest:selector=>selector==='button, input, select, textarea, a' ? {} : null};
+  plate.events.pointerdown({target:control});plate.events.dragstart(drag);
+  assert.equal(blocked,1);assert.equal(started,2);
+  plate.events.pointerdown({target:body});plate.events.dragstart(drag);
+  assert.equal(started,3);
+});
+
+test('well buttons explicitly participate in native plate dragging',()=>{
+  const w=setup();
+  const area=element('div'),well=element('button');well.className='deck-well';area.appendChild(well);
+  const remove=element('button');remove.className='deck-slot-remove';area.appendChild(remove);
+  w.context._bindDeckArea(area,'a',{labware:'plate_api',type:'plate'});
+  assert.equal(area.draggable,true);assert.equal(well.draggable,true);
+  assert.equal(remove.draggable,undefined);
 });
 
 test('moving a newly added plate preserves its wells and contents without protocol code', () => {
