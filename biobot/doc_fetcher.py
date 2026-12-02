@@ -25,6 +25,7 @@ from openai import OpenAI
 from api_budget import metered_openai
 OpenAI = metered_openai(OpenAI)
 from bs4 import BeautifulSoup
+from documentation_text import clean_document_text, is_html, html_document
 
 
 # Max pages to crawl per source to avoid runaway fetching
@@ -144,34 +145,37 @@ def fetch_page_content(url, timeout=REQUEST_TIMEOUT):
                 return resp.content, [], "pdf"
             return None, [], "error"
 
+        # Prefer actual UTF-8 bytes over requests' default Latin-1 for text/html.
+        try:
+            text = resp.content.decode('utf-8-sig') if isinstance(resp.content, bytes) else resp.text
+        except UnicodeDecodeError:
+            text = resp.text
+        html = "html" in content_type.lower() or is_html(text)
+
         # Plain text files (.rst, .txt, .md, .py)
-        if any(url.lower().endswith(ext) for ext in [".rst", ".txt", ".md", ".py"]):
-            if len(resp.text.strip()) >= MIN_CONTENT_LENGTH:
-                return resp.text, [], "text"
+        if not html and any(urlparse(url).path.lower().endswith(ext) for ext in [".rst", ".txt", ".md", ".py"]):
+            text = clean_document_text(text)
+            if len(text.strip()) >= MIN_CONTENT_LENGTH:
+                return text, [], "text"
             return None, [], "error"
 
         # GitHub raw content
-        if "raw.githubusercontent.com" in url:
-            if len(resp.text.strip()) >= MIN_CONTENT_LENGTH:
-                return resp.text, [], "text"
+        if not html and urlparse(url).hostname == "raw.githubusercontent.com":
+            text = clean_document_text(text)
+            if len(text.strip()) >= MIN_CONTENT_LENGTH:
+                return text, [], "text"
             return None, [], "error"
 
         # HTML — parse and extract text + links
-        if "html" in content_type.lower() or not content_type:
-            soup = BeautifulSoup(resp.text, "html.parser")
+        if html or not content_type:
+            soup = BeautifulSoup(text, "html.parser")
 
             # Remove script, style, nav, footer elements
             for tag in soup(["script", "style", "nav", "footer", "header", "aside"]):
                 tag.decompose()
 
             # Try to find the main content area
-            main = (
-                soup.find("main") or
-                soup.find("article") or
-                soup.find("div", class_=re.compile(r"content|document|body", re.I)) or
-                soup.find("div", role="main") or
-                soup.body
-            )
+            main = html_document(soup)
 
             if main:
                 text = main.get_text(separator="\n", strip=True)
@@ -179,7 +183,7 @@ def fetch_page_content(url, timeout=REQUEST_TIMEOUT):
                 text = soup.get_text(separator="\n", strip=True)
 
             # Clean up excessive whitespace
-            text = re.sub(r'\n{3,}', '\n\n', text)
+            text = clean_document_text(text)
 
             # Skip pages with too little content (likely JS-rendered or nav-only)
             if len(text.strip()) < MIN_CONTENT_LENGTH:
@@ -187,7 +191,7 @@ def fetch_page_content(url, timeout=REQUEST_TIMEOUT):
 
             # Extract links for crawling
             links = []
-            for a in soup.find_all("a", href=True):
+            for a in main.find_all("a", href=True):
                 href = a["href"]
                 full_url = urljoin(url, href)
                 links.append(full_url)
@@ -364,7 +368,7 @@ def shared_pages(docs_path, url):
             content = open(path, "rb").read() if entry["type"] == "pdf" else open(path, encoding="utf-8").read()
         except OSError:
             continue
-        pages.append({"url": u, "content": content, "type": entry["type"]})
+        pages.append({"url": u, "content": clean_document_text(content) if isinstance(content, str) else content, "type": entry["type"]})
     return pages
 
 
@@ -381,6 +385,9 @@ def save_fetched_docs(docs_path, fetched_pages):
                 continue
             if content_type == "pdf" and not _valid_pdf(content, url):
                 continue
+            if isinstance(content, str):
+                content = clean_document_text(content)
+                page = {**page, "content": content}
             name = _device_filename(url, content_type, i)
             key = hashlib.sha256(url.encode()).hexdigest()[:20] + os.path.splitext(name)[1]
             path = os.path.join(shared, "files", key)

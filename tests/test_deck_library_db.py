@@ -22,14 +22,15 @@ class DeckLibraryDatabaseTests(unittest.TestCase):
         conn = self.connect()
         with conn, conn.cursor() as cur:
             cur.execute(f'CREATE SCHEMA "{self.schema}"')
-            cur.execute(f'SET search_path TO "{self.schema}"')
-            cur.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, first_name TEXT, last_name TEXT, api_key TEXT, session_version INTEGER NOT NULL DEFAULT 0)")
-            cur.execute("INSERT INTO users (id,first_name,last_name,api_key) VALUES (1, 'First', 'User', NULL), (2, 'Second', 'User', NULL), (3, 'Third', 'User', NULL)")
-            deck_library.init_deck_tables(cur)
-            from device_catalog import init_catalog_tables
-            init_catalog_tables(cur)
         conn.close()
         self.addCleanup(self.drop_schema)
+        patcher = patch.object(config, 'get_db_connection', side_effect=self.connection)
+        patcher.start(); self.addCleanup(patcher.stop)
+        config.init_db()
+        conn = self.connection()
+        with conn, conn.cursor() as cur:
+            cur.execute("INSERT INTO users (id,first_name,last_name,api_key) VALUES (1, 'First', 'User', NULL), (2, 'Second', 'User', NULL), (3, 'Third', 'User', NULL)")
+        conn.close()
         self.base = {"platform": "Robot XYZ", "layout_type": "grid", "grid": {"rows": 1, "cols": 2},
                      "positions": [{"id": "source", "row": 0, "col": 0, "labware": None},
                                    {"id": "destination", "row": 0, "col": 1, "labware": None}]}

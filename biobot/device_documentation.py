@@ -3,7 +3,8 @@ from functools import lru_cache
 import fcntl
 import json
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import urlparse, unquote
+from documentation_text import clean_document_text
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 EXTENSIONS = {'.pdf', '.txt', '.text', '.rst', '.md'}
@@ -41,7 +42,7 @@ def _files(root):
 def _text(path, modified, size):
     if path.suffix.lower() != '.pdf':
         with path.open('r', encoding='utf-8', errors='replace') as file:
-            return file.read(200_000)
+            return clean_document_text(file.read(4_000_000))[:200_000]
     try:
         import fitz
         with fitz.open(path) as document:
@@ -68,9 +69,9 @@ def documentation(device, query=''):
     for name, path in sorted(files.items()):
         text = document_text(path) if query else ''
         index = text.casefold().find(query) if query else -1
-        if query and query not in name.casefold() and index < 0:
+        if query and query not in unquote(name).casefold() and index < 0:
             continue
-        documents.append({'file':name, 'name':path.name, 'format':path.suffix[1:].upper(),
+        documents.append({'file':name, 'name':unquote(path.name), 'format':path.suffix[1:].upper(),
                           'snippet':text[max(0,index-80):index+180].strip() if index >= 0 else ''})
     try:
         with (root / 'sources.json').open() as file:

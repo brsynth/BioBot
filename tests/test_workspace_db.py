@@ -15,7 +15,7 @@ class WorkspaceTests(unittest.TestCase):
         import app
         import deck_library
         import device_catalog
-        self.server, self.library = app, deck_library
+        self.server, self.library, self.catalog = app, deck_library, device_catalog
         preloader = patch("documentation_index.preload_documentation")
         self.preload = preloader.start()
         self.addCleanup(preloader.stop)
@@ -39,6 +39,7 @@ class WorkspaceTests(unittest.TestCase):
         conn = self.connection()
         with conn, conn.cursor() as cursor:
             cursor.execute("INSERT INTO users (id, first_name) VALUES (1, 'First'), (2, 'Second')")
+            cursor.execute("UPDATE device_catalog_build SET status='complete', discovery_done=TRUE WHERE id=1")
         conn.close()
         self.client = app.app.test_client()
         self.login(1)

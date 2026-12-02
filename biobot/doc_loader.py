@@ -11,6 +11,7 @@ Usage:
 
 import os
 import re
+from documentation_text import clean_document_text
 
 
 # ============================================================
@@ -122,6 +123,7 @@ PARSERS = {
     ".rst": "rst",
     ".txt": "txt",
     ".text": "txt",
+    ".md": "txt",
     ".pdf": "pdf",
 }
 
@@ -162,7 +164,7 @@ def load_and_chunk_docs(base_path: str, chunk_size: int = 3000, exclude_dirs=())
             else:
                 try:
                     with open(full_path, "r", encoding="utf-8", errors="ignore") as f:
-                        content = f.read()
+                        content = clean_document_text(f.read())
                 except Exception as e:
                     print(f"WARNING: Could not read {file}: {e}", file=sys.stderr, flush=True)
                     continue

@@ -37,6 +37,25 @@ class DeviceDocumentationTests(unittest.TestCase):
         self.assertIn('20 microlitres',data['documents'][0]['snippet'])
         self.assertEqual(docs.documentation('device','absent')['documents'],[])
 
+    def test_encoded_manual_names_are_readable_searchable_and_keep_download_keys(self):
+        filename='Robot%20Quick%20Start%20Guide.txt'
+        (self.folder/filename).write_text('Guide text')
+        result=docs.documentation('device','quick start')['documents']
+        self.assertEqual(len(result),1)
+        self.assertEqual(result[0]['name'],'Robot Quick Start Guide.txt')
+        self.assertEqual(result[0]['file'],filename)
+        self.assertEqual(docs.document_file('device',filename),self.folder/filename)
+
+    def test_legacy_html_and_encoding_are_cleaned_for_preview_and_search(self):
+        (self.folder/'reference.md').write_text('<!doctype html><html><body><nav>Navigation noise</nav>'
+            '<main>GitHub chrome<article class="markdown-body"><h1>Reference</h1>'
+            '<p>Transfer 20 Î¼L at 37 Â°C.</p></article></main></body></html>')
+        text=docs.document_text(self.folder/'reference.md')
+        self.assertIn('20 μL at 37 °C',text)
+        self.assertNotIn('GitHub chrome',text)
+        self.assertNotIn('<html',text)
+        self.assertEqual(len(docs.documentation('device','37 °C')['documents']),1)
+
     def test_private_code_indexes_traversal_and_external_symlinks_are_not_exposed(self):
         for folder in ('codes','failed_codes'):
             (self.folder/folder).mkdir();(self.folder/folder/'private.txt').write_text('Private protocol')

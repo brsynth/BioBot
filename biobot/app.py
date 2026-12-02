@@ -2243,6 +2243,12 @@ def export_protocol():
     protocol = data.get("protocol")
     if not isinstance(protocol, str) or not protocol.strip():
         return jsonify({"error": "No protocol to export"}), 400
+    import protocol_lang
+    if protocol_lang.parse(protocol) is not None:
+        try:
+            protocol_lang.expand(protocol)
+        except ValueError as error:
+            return jsonify({"error": f"Correct the protocol before exporting: {error}"}), 400
     debug = data.get("debug") is True and _user_is_admin(user_id)  # admins: keep the log even on success
     key = (user_id, _protocol_hash(protocol))
     with _exports_lock:

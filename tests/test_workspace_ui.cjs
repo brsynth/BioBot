@@ -154,6 +154,19 @@ test('pending code edits disable exporting, and only physical deck data accompan
   for (const key of ['_protocol_code','_library','steps']) assert.equal(key in layout, false);
 });
 
+test('generation retains addressable fixed hardware and failed validation disables export',async()=>{
+  const w=setup();await tick();
+  const fixed={id:'waste-station',type:'trash',fixed:true,configurable:false,labware:'documented-waste-bin'};
+  w.state.layout={platform:'Robot XYZ',positions:[{id:'working-site'},fixed]};
+  assert.deepEqual(w.context.window.workspace.generationLayout().positions,w.state.layout.positions);
+  w.state.code='failed protocol';w.state.invalid=true;
+  w.context.window.workspace.syncActions();
+  assert.equal(w.get('protocol-download-btn').disabled,true);
+  assert.equal(w.get('protocol-save-btn').disabled,true);
+  await w.get('protocol-download-btn').events.click();
+  assert.equal(w.calls.some(call=>call.url==='/protocol/export'),false);
+});
+
 test('a slow device response cannot reopen a deck after starting a new chat', async()=>{
   const w = setup(); await tick();
   w.context.window.workspace.enterChat();

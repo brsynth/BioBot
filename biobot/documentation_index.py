@@ -19,6 +19,7 @@ from api_budget import metered_openai
 OpenAI = metered_openai(OpenAI)
 from config import get_api_key
 from doc_loader import load_and_chunk_docs, get_supported_extensions
+from documentation_text import TEXT_VERSION
 from doc_fetcher import fetch_documentation, update_documentation, reuse_documentation
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -134,11 +135,12 @@ def load_or_build_index(handler_id, handler_config, chunk_size=3000, api_key=Non
         except BlockingIOError:
             print("STEP:Checking available resources...", flush=True)
             fcntl.flock(lock, fcntl.LOCK_EX)
+        store = None
         if store_path.exists() and not _pdf_recovered_since_index(docs_path, store_path):
             print("STEP:Checking available resources...", flush=True)
             with store_path.open("rb") as file:
                 store = pickle.load(file)
-        else:
+        if store is None or store.get('text_version') != TEXT_VERSION:
             extensions = set(get_supported_extensions())
             has_docs = any(path.is_file() and path.suffix.lower() in extensions for path in docs_path.rglob("*"))
             if not has_docs and not _reuse_documentation(handler_config, docs_path) and not fetch_documentation(name, handler_config.get("keywords", []), str(docs_path), api_key or get_api_key()):
@@ -147,7 +149,7 @@ def load_or_build_index(handler_id, handler_config, chunk_size=3000, api_key=Non
             chunks, sources = load_and_chunk_docs(str(docs_path), chunk_size)
             if not chunks:
                 return [], [], None
-            store = {"chunks": chunks, "chunk_sources": sources,
+            store = {"chunks": chunks, "chunk_sources": sources, "text_version": TEXT_VERSION,
                      "embeddings": embed_chunks(chunks, api_key, docs_path)}
             # A terminated build must never leave a partial cache for the next request.
             temporary = None
@@ -180,7 +182,7 @@ def refresh_index(handler_config, chunk_size=3000, api_key=None):
         with store_path.open("rb") as file:
             old = pickle.load(file)
         chunks, sources = load_and_chunk_docs(str(docs_path), chunk_size)
-        store = {"chunks": chunks, "chunk_sources": sources, "embeddings": embed_chunks(chunks, api_key, docs_path)}
+        store = {"chunks": chunks, "chunk_sources": sources, "text_version": TEXT_VERSION, "embeddings": embed_chunks(chunks, api_key, docs_path)}
         with tempfile.NamedTemporaryFile(dir=store_path.parent, delete=False) as file:
             pickle.dump(store, file)
         os.replace(file.name, store_path)

@@ -14,9 +14,10 @@ with patch.dict(sys.modules, {"config": failing_db, "psycopg2": types.ModuleType
 
 class ModelSettingsTest(unittest.TestCase):
     def test_defaults_apply_when_settings_cannot_be_read(self):
-        model_settings._cache["at"] = 0.0
-        self.assertEqual(model_settings.model_for("main"), model_settings.ROLES["main"][1])
-        self.assertIsNone(model_settings.system_api_key())
+        with patch.object(model_settings, '_cache', {'at':0.0,'models':{},'key':None}), \
+             patch.object(model_settings, 'get_db_connection', side_effect=OSError('no database')):
+            self.assertEqual(model_settings.model_for("main"), model_settings.ROLES["main"][1])
+            self.assertIsNone(model_settings.system_api_key())
 
     def test_only_text_generation_aliases_are_listed(self):
         keep = ["gpt-6-sol", "gpt-6-luna", "o4-mini", "gpt-4o-mini"]

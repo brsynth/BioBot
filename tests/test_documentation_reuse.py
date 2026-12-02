@@ -3,7 +3,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import patch, Mock
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'biobot'))
 try:
     import doc_fetcher as docs
@@ -12,6 +12,29 @@ except ImportError as error:
 
 
 class DocumentationReuseTests(unittest.TestCase):
+    def test_github_html_is_not_mistaken_for_markdown(self):
+        body='Transfer 20 μL at 37 °C. ' * 20
+        response=Mock(headers={'Content-Type':'text/html; charset=utf-8'},
+                      content=('<!doctype html><html><body><main>GitHub navigation'
+                               '<article class="markdown-body"><p>'+body+'</p></article>'
+                               '</main></body></html>').encode())
+        response.text='Wrong Latin-1 fallback'
+        with patch.object(docs.requests,'get',return_value=response):
+            text,links,kind=docs.fetch_page_content('https://github.com/maker/sdk/blob/main/README.md')
+        self.assertEqual(kind,'html')
+        self.assertIn('20 μL at 37 °C',text)
+        self.assertNotIn('GitHub navigation',text)
+        self.assertNotIn('<article',text)
+
+    def test_cached_html_is_cleaned_before_reuse_and_indexing(self):
+        from doc_loader import load_and_chunk_docs
+        with tempfile.TemporaryDirectory() as folder:
+            path=Path(folder)
+            (path/'reference.md').write_text('<!doctype html><html><body><article class="markdown-body">'
+                                           'Legacy 20 Î¼L reference</article></body></html>')
+            chunks,_=load_and_chunk_docs(folder)
+        self.assertEqual(chunks,['Legacy 20 μL reference'])
+
     def test_github_crawl_cannot_visit_profiles_conversations_or_other_repositories(self):
         root='https://github.com/maker/sdk'
         guide=root+'/blob/main/docs/api.md'

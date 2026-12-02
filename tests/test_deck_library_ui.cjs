@@ -64,6 +64,15 @@ test('deck slots retain explicit proportions instead of stretching across the vi
   assert.equal(grid.style.gridTemplateRows, 'repeat(1, auto)');
 });
 
+test('a failed deck cannot be exported until a valid workspace is loaded',()=>{
+  const w=setup();
+  assert.equal(w.context.window.getWorkspaceProtocol().invalid,false);
+  vm.runInContext('_currentState = null;',w.context);
+  assert.equal(w.context.window.getWorkspaceProtocol().invalid,true);
+  vm.runInContext('_currentState = state;',w.context);
+  assert.equal(w.context.window.getWorkspaceProtocol().invalid,false);
+});
+
 test('a deck request timeout replaces loading with Retry and releases the busy state', async()=>{
   const w=setup(), container=element('div');
   container.replaceChildren=function(...children){this.children=children;this.innerHTML='';};
@@ -78,6 +87,9 @@ test('a deck request timeout replaces loading with Retry and releases the busy s
   assert.equal(container.children[1].textContent,'Retry loading deck');
   assert.equal(container.inert,false);
   assert.equal(w.context.window.getWorkspaceProtocol().pending,false);
+  assert.equal(w.context.window.getWorkspaceProtocol().invalid,true);
+  assert.equal(JSON.stringify(w.context.window.getWorkspaceProtocol().layout),JSON.stringify(w.context.state));
+  assert.equal(w.context.window.snapshotDeckWorkspace(),null); // Failed drafts cannot overwrite the saved deck.
 });
 
 test('saved protocols keep parameters and hardware fixed while their playback remains available', () => {

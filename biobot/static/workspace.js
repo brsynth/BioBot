@@ -357,7 +357,7 @@
     if (restoreDefault) restoreDefault.disabled = !selectedDevice || !!libraryProtocol || isTyping || !!deviceRequest || restoringDeck;
     syncNameActions();
     const protocol = window.getWorkspaceProtocol?.();
-    const disabled = !protocol?.code || protocol.pending || isTyping;
+    const disabled = !protocol?.code || protocol.pending || protocol.invalid || isTyping;
     copyButton.disabled = disabled; saveButton.disabled = disabled || !!libraryProtocol;
     // The code must match the deck: unapplied edits make it stale (Generate enabled, its icons greyed); undoing them restores both.
     downloadButton.disabled = !protocol?.code || isTyping || exportRunning || protocol.invalid
@@ -751,14 +751,15 @@
   }
   let exportTimer = null, exportChecked = null;
   async function pollExport(start, deliver) {
-    const protocol = window.getWorkspaceProtocol?.()?.code;
+    const workspace = window.getWorkspaceProtocol?.();
+    const protocol = workspace?.code;
     clearTimeout(exportTimer);
     exportChecked = protocol;
     showDownload(null);
     showExportProgress(null);
     revertTo = null;
     if (exportRevert) exportRevert.hidden = true;
-    if (!protocol) return;
+    if (!protocol || workspace.invalid) return;
     let job;
     try { job = await json("/protocol/export", post({protocol, chat_id: currentChatId, start, debug: debugLogs?.checked === true || localStorage.getItem("biobot-debug-logs") === "1"})); }
     catch (error) { if (deliver) showNotice(`Code generation failed: ${error.message}`, true); return; }
@@ -874,7 +875,7 @@
       const state = window.getWorkspaceProtocol?.().layout;
       if (!state) return undefined;
       const {platform, layout_type, workspace, grid, positions, instruments, plates, carriers} = state;
-      return {platform, layout_type, workspace, grid, positions:positions?.filter(pos => pos.configurable !== false),
+      return {platform, layout_type, workspace, grid, positions,
         instruments:instruments?.filter(item => item.configurable !== false), plates, carriers};
     },
     get choosingDevice() {return document.body.classList.contains("landing");},

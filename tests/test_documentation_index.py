@@ -51,12 +51,14 @@ class DocumentationIndexTests(unittest.TestCase):
         self.assertIn("Checking available resources", output.getvalue())
         self.assertNotIn("Building", output.getvalue())
 
-    def test_existing_legacy_pickle_stores_are_reused(self):
+    def test_legacy_indexes_are_rebuilt_from_clean_documentation_once(self):
         path = self.root / self.config["docs_path"] / self.config["store_path"]
         with path.open("wb") as file:
             pickle.dump({"chunks": ["old"], "chunk_sources": ["manual"], "embeddings": [[1., 2.]]}, file)
-        self.assertEqual(self.load()[0], ["old"])
-        self.patches["get_text_embedding_with_retry"].assert_not_called()
+        self.assertEqual(self.load()[0], ["first", "second"])
+        self.assertEqual(self.patches["load_and_chunk_docs"].call_count,1)
+        self.load()
+        self.assertEqual(self.patches["load_and_chunk_docs"].call_count,1)
 
     def test_generation_reuses_a_concurrent_preload_instead_of_building_twice(self):
         entered, release = threading.Event(), threading.Event()

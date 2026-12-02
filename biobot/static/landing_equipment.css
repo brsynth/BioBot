@@ -39,12 +39,12 @@ body.workspace-app.clean-shell .account-menu > summary {background:transparent;c
 .landing-history-toggle:hover,body.workspace-app.clean-shell .account-menu > summary:hover {background:var(--protocol-soft)}
 .landing-history-toggle:focus-visible {outline:2px solid var(--accent);outline-offset:3px}
 body.workspace-app.clean-shell .sidebar {display:none}
-body.workspace-app.clean-shell .sidebar.open {display:flex;position:fixed;inset:calc(var(--banner-height) + 8px) 20px auto auto;width:min(300px,calc(100vw - 40px));min-width:0;max-height:calc(100dvh - var(--banner-height) - 75px);padding:20px;box-sizing:border-box;transform:none;border:0;border-radius:12px;box-shadow:var(--shadow-lg);z-index:1401;background:var(--bg-elevated);overflow-y:auto}
+body.workspace-app.clean-shell .sidebar.open {display:flex;position:fixed;inset:calc(var(--banner-height) + 8px) 20px auto auto;width:min(300px,calc(100vw - 40px));min-width:0;max-height:calc(100dvh - var(--banner-height) - 75px);padding:20px;box-sizing:border-box;transform:none;border:0;border-radius:12px;box-shadow:var(--shadow-lg);z-index:1601;background:var(--bg-elevated);overflow-y:auto}
 body.workspace-app.clean-shell .sidebar.open .library-sections {display:block}
 body.workspace-app.clean-shell .sidebar.open .history-toolbar {display:flex;margin-bottom:20px}
 body.workspace-app.clean-shell .sidebar.open .new-chat-btn {display:flex}
 body.workspace-app.clean-shell .sidebar-collapse-btn {display:none}
-body.workspace-app.clean-shell .sidebar-overlay.active {background:transparent;z-index:1399}
+body.workspace-app.clean-shell .sidebar-overlay.active {background:transparent;z-index:1600}
 body.workspace-app.landing .chat-window {border:0;box-shadow:none;background:transparent;scrollbar-gutter:auto;min-width:0}
 body.workspace-app.landing .left-panels {overflow:visible}
 body.workspace-app.landing #landing-stage {padding:60px 24px 140px}

@@ -9,6 +9,7 @@
 let _currentCode = null;
 let _originalCode = null;   // saved for finding the code block by content match
 let _currentState = null;
+let _failedDeckState = null; // Last usable physical layout, retained for a correction request.
 let _originalState = null;  // saved on first load for discard
 let _deckAbort = null;
 let _selectedSlot = null;
@@ -53,7 +54,8 @@ async function parseDeckFromCode(code, sourceBlock, templateId = null) {
 
   _currentCode = code;
   _originalCode = code;
-  const previousState = _currentState;
+  const previousState = _currentState || _failedDeckState;
+  _failedDeckState = null;
   _renderProtocolParameters({});
   const parametersError = document.getElementById("protocol-parameters-error");
   if (parametersError) parametersError.textContent = "";
@@ -98,13 +100,13 @@ async function parseDeckFromCode(code, sourceBlock, templateId = null) {
       } catch (_) { /* response wasn't JSON */ }
       if (_deckAbort !== controller) return;
       console.error("Deck server error:", res.status, errMsg);
-      _currentState = null; _showError(errMsg, retry);
+      _failedDeckState = previousState; _currentState = null; _showError(errMsg, retry);
       return false;
     }
 
     const state = await res.json();
     if (_deckAbort !== controller || parseForChat && currentChatId !== parseForChat) return;
-    if (state.error) { console.error("Deck state error:", state.error); _currentState = null; _showError(state.error, retry); return false; }
+    if (state.error) { console.error("Deck state error:", state.error); _failedDeckState = previousState; _currentState = null; _showError(state.error, retry); return false; }
 
     _currentState = state;
     _originalState = JSON.parse(JSON.stringify(state));  // deep copy for discard
@@ -114,6 +116,7 @@ async function parseDeckFromCode(code, sourceBlock, templateId = null) {
   } catch (e) {
     if (_deckAbort !== controller || e.name === "AbortError" && !timedOut) return;
     console.error("Deck fetch error:", e);
+    _failedDeckState = previousState;
     _currentState = null;
     _showError(timedOut ? "Loading the deck timed out. Please try again." : "Could not load the deck: " + e.message, retry);
     return false;
@@ -2210,6 +2213,7 @@ function toggleProtocolDeck(code, sourceLink) {
   else parseDeckFromCode(code, sourceLink);
 }
 function clearDeckPanel({keepOpen = false} = {}) {
+  _failedDeckState = null;
   _closeWellDetails();
   document.getElementById("deck-library-panel")?.replaceChildren();
   _parameterAbort?.abort(); _parameterAbort = null;
@@ -3134,9 +3138,9 @@ window.parseDeckFromCode = parseDeckFromCode;
 window.restoreProtocol = _restoreProtocol;
 window.getWorkspaceProtocol = () => ({code: _currentCode, pending: !!_deckAbort || _pendingChanges.length > 0 || _libraryEditing || _applyingChanges
   || !!document.getElementById("protocol-parameter-fields")?.querySelector("input:invalid"),
-  layout: _currentState ? JSON.parse(JSON.stringify(_currentState)) : null,
+  layout: _currentState || _failedDeckState ? JSON.parse(JSON.stringify(_currentState || _failedDeckState)) : null,
   edited: _pendingChanges.length > 0 && !_applyingChanges && !_libraryEditing && !_deckAbort,  // unapplied edits only
-  invalid: !!document.getElementById("protocol-parameter-fields")?.querySelector("input:invalid")});
+  invalid: !!_currentCode && !_currentState || !!document.getElementById("protocol-parameter-fields")?.querySelector("input:invalid")});
 // Keep a chat's editable deck independently of generated messages and device defaults.
 window.snapshotDeckWorkspace = () => _currentState && !_deckAbort && !_libraryEditing && !_applyingChanges ? JSON.parse(JSON.stringify({
   code: _currentCode, originalCode: _originalCode, layout: _currentState,
