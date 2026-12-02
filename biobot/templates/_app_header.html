@@ -5,9 +5,11 @@
         <a class="brand" href="/?landing=1" aria-label="BioBot home">{{ liquid_handler() }}<span class="brand-title">BioBot{% if not admin_view %}<small class="brand-version">v{{ version }}</small>{% endif %}</span></a>
         <span class="version-tag">v{{ version }}</span>
 
+        {% if not admin_view %}
         <nav id="admin-workspace-link" class="admin-workspace-link" aria-label="Workspace mode" {% if not is_admin %}hidden{% endif %}>
           <a href="/" {% if not admin_view %}aria-current="page"{% endif %}>User</a><a href="/admin" {% if admin_view %}aria-current="page"{% endif %}>Admin</a>
         </nav>
+        {% endif %}
         <details id="account-menu" class="account-menu">
           <summary aria-label="User account" title="User account"><span class="count-badge" data-admin-count hidden></span><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="8" r="4"/><path d="M4 21v-2a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v2"/></svg><span id="account-username" class="account-username" title="{{ account_name }}">{{ account_name }}</span></summary>
           <div class="account-menu-content">

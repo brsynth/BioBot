@@ -539,8 +539,12 @@ class CatalogAdminTests(unittest.TestCase):
             cursor.execute("UPDATE device_catalog_build SET status='complete',discovery_done=TRUE WHERE id=1")
         user_page=self.client.get('/').data
         for page in (response.data,user_page):
-            for marker in (b'id="app-banner"',b'id="admin-workspace-link"',b'id="account-menu"',b'id="settings-modal"',b'/static/account.js'):
+            for marker in (b'id="app-banner"',b'id="account-menu"',b'id="settings-modal"',b'/static/account.js'):
                 self.assertIn(marker,page)
+        # Admin view has no User/Admin switch; the BioBot brand opens the landing page.
+        self.assertNotIn(b'id="admin-workspace-link"',response.data)
+        self.assertIn(b'href="/?landing=1"',response.data)
+        self.assertIn(b'id="admin-workspace-link"',user_page)
         self.assertNotIn(b'id="admin-modal"',user_page)
         self.assertNotIn(b'/static/admin_console.js',user_page)
         self.login(2)
