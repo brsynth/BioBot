@@ -17,6 +17,7 @@
   <link rel="stylesheet" href="{{ asset_url('landing_equipment.css') }}" />
   <link rel="stylesheet" href="{{ asset_url('workbench.css') }}" />
   <link rel="stylesheet" href="{{ asset_url('device_documentation.css') }}" />
+  <link rel="stylesheet" href="{{ asset_url('demo_video.css') }}" />
 </head>
 <body class="workspace-app clean-shell landing" data-user-id="{{ user.id if user else '' }}" data-answer-session="{{ session.get('answer_session', '') }}">
   <!-- Mobile sidebar overlay -->
@@ -85,6 +86,7 @@
         <p id="device-choice-status" role="status" aria-live="polite"></p>
         <div id="device-model-choices" class="device-bubbles device-models" aria-label="Choose a model"></div>
         <p class="input-disclaimer">BioBot can make mistakes. Please review the answers before using them.</p>
+        <p class="landing-demo"><a id="demo-video-link" href="{{ url_for('static', filename='media/biobot-demo.mp4') }}" aria-haspopup="dialog" aria-controls="demo-video-dialog"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m10 8 6 4-6 4z" fill="currentColor" stroke="none"/></svg>Watch a short demo<span>69 sec</span></a></p>
       </div>
       </div>
     </main>
@@ -121,6 +123,12 @@
     </aside>
   </div>
 
+  <dialog id="demo-video-dialog" aria-labelledby="demo-video-title" aria-describedby="demo-video-description">
+    <div class="demo-video-header"><h2 id="demo-video-title">BioBot in action</h2><form method="dialog"><button type="submit" aria-label="Close demo">×</button></form></div>
+    <video id="demo-video" controls playsinline preload="none" poster="{{ url_for('static', filename='media/biobot-demo-poster.jpg') }}" aria-label="BioBot demo: device selection, protocol playback, saving and history">Your browser does not support embedded video. Use the download link below.</video>
+    <div class="demo-video-footer"><p id="demo-video-description">69 seconds · Captioned · Background music</p><a href="{{ url_for('static', filename='media/biobot-demo.mp4') }}" download="BioBot-demo.mp4">Download video</a></div>
+  </dialog>
+
   <dialog id="save-protocol-dialog" class="protocol-dialog">
     <form id="save-protocol-form">
       <h2>Save as protocol</h2>
@@ -152,5 +160,6 @@
   <script src="{{ asset_url('landing_equipment.js') }}"></script>
   <script src="{{ asset_url('maintenance.js') }}"></script>
   <script src="{{ asset_url('device_documentation.js') }}"></script>
+  <script src="{{ asset_url('demo_video.js') }}"></script>
 </body>
 </html>

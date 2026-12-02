@@ -15,6 +15,9 @@
 BioBot is a robot-agnostic web assistant that generates, validates, and iterates on automation protocols for programmable biology instruments. A fresh install contains no robot documentation, preset platform registry, or robot SDKs; a shared device catalog is built in the background once an API key is available, and additional devices are discovered on demand. It combines a conversational chat interface with a RAG (Retrieval-Augmented Generation) pipeline, an interactive deck visualizer, and a code validation loop to produce working scripts from natural language descriptions.
 It helps users interact with an AI assistant to get guidance, protocols, and device-compatible files for automating lab workflows.
 
+[Watch the 69-second demo](biobot/static/media/biobot-demo.mp4) for a captioned walkthrough. The landing page also opens it in an embedded player, with a download link.
+Background music: “Sunset Plains” by Yoiyami (CC0). [Music source and license](biobot/static/media/biobot-demo-music-license.txt).
+
 Device brands and models are runtime knowledge, never application rules. BioBot discovers documentation, physical layouts, instruments, mounting identifiers, protocol formats and validation tools when users select a device, then stores and reuses them. New device support must come from these data and capabilities; do not add device-specific branches, SDK keywords, model names, mount names or well-layout defaults to the application source.
 
 ---
