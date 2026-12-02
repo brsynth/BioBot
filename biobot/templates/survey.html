@@ -34,7 +34,7 @@
 </head>
 <body class="auth-login survey-page">
   <main class="login-page">
-    <header class="login-brand"><a href="/" title="Back to BioBot">{{ liquid_handler() }}</a><h1>BioBot</h1></header>
+    <header class="login-brand"><a href="/" title="Back to BioBot" data-close-tab>{{ liquid_handler() }}</a><h1>BioBot</h1></header>
     <div class="auth-container">
       {% if done %}
       <h2>Survey completed</h2>
@@ -83,10 +83,21 @@
           <button type="submit" name="go" value="next" class="auth-btn">{{ "Next →" if page < n_pages else "Finish" }}</button>
         </div>
       </form>
-      <p class="auth-footer"><a href="/">← Back to BioBot</a></p>
       {% endif %}
+      <p class="auth-footer"><a href="/" data-close-tab>← Back to BioBot</a></p>
     </div>
   </main>
+  <script>
+    // The survey opens in its own tab from the BioBot header: close it to return to BioBot,
+    // or navigate there if the browser refuses (e.g. the survey was opened directly).
+    for (const link of document.querySelectorAll('[data-close-tab]')) {
+      link.addEventListener('click', event => {
+        event.preventDefault();
+        window.close();
+        setTimeout(() => { if (!window.closed) location.href = link.href; }, 200);
+      });
+    }
+  </script>
   <script>
     // Hide questions whose "unless" answer is picked; Next stays disabled until every shown required question is answered.
     const form = document.querySelector("form");
