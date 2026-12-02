@@ -103,6 +103,9 @@ class SufficiencyTests(unittest.TestCase):
 
 class DispatchTests(unittest.TestCase):
     def setUp(self):
+        classify = patch.object(engine, "classify_prompt", return_value="code")
+        classify.start()
+        self.addCleanup(classify.stop)
         patcher = patch.dict(engine.os.environ, {}, clear=True)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -183,20 +186,39 @@ class DispatchTests(unittest.TestCase):
     def test_missing_details_start_questionnaire_before_chat_or_generation(self):
         data = {"questions": [{"id": "quantity", "question": "What quantity?"}]}
         with patch.object(engine, "check_sufficient_info", return_value=data) as assess, \
-             patch.object(engine, "classify_prompt") as classify, \
+             patch.object(engine, "classify_prompt", return_value="code") as classify, \
              patch.object(engine, "run_gpt_stream") as chat, \
              patch.object(engine.subprocess, "Popen") as generate:
             result = list(engine.process_user_query("operation instrument", [], "model", api_key="key"))
         self.assertEqual(json.loads(result[0].removeprefix(engine.QUESTIONS_MARKER)), data)
         assess.assert_called_once_with("operation instrument", [], "key", allow_general=True)
-        classify.assert_not_called()
+        classify.assert_called_once()
         chat.assert_not_called()
         generate.assert_not_called()
 
     def test_informational_request_stays_conversational(self):
-        with patch.object(engine, "check_sufficient_info", return_value="NOT_PROTOCOL"), \
-             patch.object(engine, "run_gpt_stream", return_value=iter(["Explanation"])):
+        with patch.object(engine, "classify_prompt", return_value="general"), \
+             patch.object(engine, "check_sufficient_info") as assess, \
+             patch.object(engine, "run_gpt_stream", return_value=iter(["Explanation"])), \
+             patch.object(engine.subprocess, "Popen") as generate:
             self.assertEqual(list(engine.process_user_query("Explain this operation", [], "model", api_key="key")), ["Explanation"])
+        assess.assert_not_called()
+        generate.assert_not_called()
+
+    def test_deck_request_bypasses_questionnaire_and_protocol_generator(self):
+        plan = {"message":"Moved the reservoir.","operations":[{"type":"move_labware","from_slot":"1","to_slot":"2"}]}
+        with patch.object(engine, "classify_prompt", return_value="deck"), \
+             patch.object(engine, "check_sufficient_info") as assess, \
+             patch.object(engine, "get_openai_client", return_value=Mock()), \
+             patch('deck_edits.plan_deck_edit', return_value=plan), \
+             patch.object(engine, "run_gpt_stream") as chat, \
+             patch.object(engine.subprocess, "Popen") as generate:
+            result = list(engine.process_user_query("Move the reservoir to slot 2", [], "model", api_key="key"))
+        self.assertIn("Updating your deck",result[0])
+        self.assertEqual(json.loads(result[1].split(engine.DECK_EDIT_MARKER,1)[1]),plan)
+        assess.assert_not_called()
+        generate.assert_not_called()
+        chat.assert_not_called()
 
     def test_complete_protocol_does_not_repeat_completeness_check_in_subprocess(self):
         process = Mock(stdout=iter(["FORMAT:csv\n", "complete protocol\n"]), returncode=0)
@@ -249,6 +271,19 @@ class DispatchTests(unittest.TestCase):
             reply = list(engine.process_user_query("Complete request", [], "model", api_key="key"))
         self.assertEqual(len(reply), 1)
         self.assertTrue(reply[0].startswith(engine.QUESTIONS_MARKER))
+
+    def test_general_chat_has_workspace_capabilities_and_current_protocol(self):
+        from workspace_context import PROTOCOL_MESSAGE, WORKSPACE_GUIDANCE
+        client = Mock()
+        client.responses.create.return_value = [types.SimpleNamespace(type='response.output_text.delta', delta='Explanation')]
+        protocol = PROTOCOL_MESSAGE + '\n{"program":[],"parameters":{"volume":15}}'
+        history = [{'role':'assistant','content':protocol}, {'role':'user','content':'Explain this deck'}]
+        with patch.object(engine, 'get_openai_client', return_value=client):
+            self.assertEqual(''.join(engine.run_gpt_stream(history, api_key='key')), 'Explanation')
+        sent = client.responses.create.call_args.kwargs['input']
+        self.assertIn(WORKSPACE_GUIDANCE, sent[0]['content'])
+        self.assertEqual(sent[1]['content'], protocol)
+
 
 
 if __name__ == "__main__":

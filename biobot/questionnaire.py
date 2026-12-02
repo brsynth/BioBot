@@ -5,6 +5,7 @@ from openai import OpenAI
 from api_budget import metered_openai
 OpenAI = metered_openai(OpenAI)
 from model_settings import model_for
+from workspace_context import WORKSPACE_GUIDANCE
 
 
 def get_openai_client(api_key):
@@ -89,7 +90,7 @@ def check_sufficient_info(query, history, api_key, *, allow_general=False):
         for m in recent
     )
  
-    prompt = SUFFICIENCY_PROMPT
+    prompt = SUFFICIENCY_PROMPT + "\n\n" + WORKSPACE_GUIDANCE
     if allow_general:
         prompt += "\nFirst assess the latest user's intent in context. For an informational or unrelated request that does not require a protocol, return exactly NOT_PROTOCOL. For a protocol request with missing or conflicting information, ALWAYS return the questionnaire JSON, never a prose request for details. For a complete protocol request return SUFFICIENT. Do not infer a protocol request merely from earlier conversation."
     if submitted:

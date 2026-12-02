@@ -27,7 +27,7 @@ function setup() {
   const elements = new Map();
   const get = id => {if (!elements.has(id)) elements.set(id, new Element()); return elements.get(id);};
   const calls = [], state = {code:null, pending:false, layout:null};
-  let deviceResult, validationResult, catalogResults = [];
+  let deviceResult, validationResult, workspaceResult = null, catalogResults = [];
   const saved = [], trashed = []; 
   const context = vm.createContext({
     document: {getElementById:get, body:get('body'), querySelector:selector=>selector==='.parameters-hint' ? null : get('logo'), createElement:()=>new Element(), createTextNode:text=>({textContent:text})},
@@ -41,7 +41,8 @@ function setup() {
       const data = options.body ? JSON.parse(options.body) : null;
       calls.push({url,data,method:options.method});
       let value;
-      if (url.startsWith('/devices/discovery/')) value = catalogResults.shift();
+      if (url.endsWith('/workspace')) value = options.method === 'PUT' ? {saved:true} : await workspaceResult;
+      else if (url.startsWith('/devices/discovery/')) value = catalogResults.shift();
       else if (url === '/devices/catalog') value = {status:'pending',counts:{}};
       else if (url === '/devices') value = ['Robot XYZ'];
       else if (url === '/devices/validate') value = validationResult ? await validationResult : {name:data.device,device_id:'robot_xyz'};
@@ -62,7 +63,7 @@ function setup() {
   context.createNewChat = async()=>{context.currentChatId = null; context.window.workspace.landing();};
   vm.runInContext(source, context);
   context.window.workspace.landing();
-  return {context, get, calls, state, saved, deferDevice:promise=>deviceResult=promise, deferValidation:promise=>validationResult=promise, deferCatalog:results=>catalogResults=results};
+  return {context, get, calls, state, saved, deferWorkspace:result=>workspaceResult=result, deferDevice:promise=>deviceResult=promise, deferValidation:promise=>validationResult=promise, deferCatalog:results=>catalogResults=results};
 }
 const tick = () => new Promise(setImmediate);
 
@@ -458,7 +459,7 @@ test('returning to a running chat restores its configured deck instead of loadin
   w.context.currentChatId='original';w.context.isTyping=true;
   w.get('history').querySelectorAll=()=>[];
   w.context.window.workspace.restoreChat('original','Robot XYZ');
-  assert.deepEqual(restored,draft);
+  assert.deepEqual(restored,{...draft,sourceCode:draft.code});
   assert.equal(w.calls.some(call=>call.url?.endsWith('/device')),false);
 });
 
@@ -485,5 +486,103 @@ test('returning to an unchanged protocol keeps its local deck edits instead of r
   w.context.window.restoreDeckWorkspace=(saved,source)=>{restored=saved;assert.equal(source,link);};
   w.context.window.parseDeckFromCode=()=>{throw Error('Local edits would be replaced');};
   w.context.window.workspace.restoreChat('original','Robot XYZ');
-  assert.deepEqual(restored,draft);
+  assert.deepEqual(restored,{...draft,sourceCode:draft.code});
+});
+
+
+test('private deck snapshots save to the current chat and restore in a fresh page',async()=>{
+  const w=setup();await tick();w.context.currentChatId='original';
+  const snapshot={code:null,layout:{platform:'Robot XYZ',positions:[{id:'2',labware:'reservoir',visual:{color:'red'}}]},changes:[{type:'add_labware'}]};
+  w.context.window.snapshotDeckWorkspace=()=>structuredClone(snapshot);
+  await w.context.window.workspace.rememberDeck();
+  const saved=w.calls.find(call=>call.url==='/chat/original/workspace' && call.method==='PUT');
+  assert.deepEqual(saved.data.layout,snapshot.layout);
+  const fresh=setup();await tick();fresh.context.currentChatId='original';
+  fresh.get('history').querySelectorAll=()=>[];
+  fresh.deferWorkspace(saved.data);
+  let restored;fresh.context.window.restoreDeckWorkspace=deck=>restored=deck;
+  await fresh.context.window.workspace.restoreChat('original','Robot XYZ');
+  assert.deepEqual(restored.layout,snapshot.layout);
+  assert.equal(fresh.calls.some(call=>call.url?.endsWith('/device')),false);
+});
+
+test('restore default saves a private replacement and does not reopen the old protocol on return',async()=>{
+  const w=setup();await tick();w.context.currentChatId='original';
+  w.context.window.workspace.enterChat();
+  w.context.window.workspace.deckChanged({platform:'Robot XYZ'});
+  w.get('history').querySelectorAll=()=>[{_protocolCode:'previous protocol'}];
+  w.context.window.snapshotDeckWorkspace=()=>({code:null,layout:w.state.layout,changes:[]});
+  await w.get('deck-restore-default-btn').events.click();
+  const selected=w.calls.find(call=>call.url==='/chat/original/device');
+  assert.equal(selected.data.template_id,null);
+  const saved=w.calls.find(call=>call.url==='/chat/original/workspace' && call.method==='PUT');
+  assert.equal(saved.data.sourceCode,'previous protocol');
+  let restored;w.context.window.restoreDeckWorkspace=deck=>restored=deck;
+  w.context.window.parseDeckFromCode=()=>{throw Error('Old protocol must not replace the default');};
+  await w.context.window.workspace.restoreChat('original','Robot XYZ');
+  assert.equal(restored.code,null);
+  assert.equal(w.calls.some(call=>(call.url==='/deck/library' || call.url?.startsWith('/admin/')) && ['POST','PATCH','PUT','DELETE'].includes(call.method)),false);
+});
+
+test('a delayed saved-deck response cannot overwrite another chat',async()=>{
+  const w=setup();await tick();w.context.currentChatId='original';let finish;
+  w.get('history').querySelectorAll=()=>[];
+  w.deferWorkspace(new Promise(resolve=>finish=resolve));
+  let restored=false;w.context.window.restoreDeckWorkspace=()=>restored=true;
+  const opening=w.context.window.workspace.restoreChat('original','Robot XYZ');
+  w.context.window.workspace.switchChat();w.context.currentChatId='other';
+  finish({code:null,layout:{platform:'Robot XYZ'}});await opening;
+  assert.equal(restored,false);
+});
+
+test('a deck edit completing in another chat is retained without replacing the visible workspace',async()=>{
+  const w=setup();await tick();w.context.currentChatId='other';
+  const saved={code:null,sourceCode:null,layout:{platform:'Robot XYZ',positions:[{id:'2',labware:'plate'}]},changes:[]};
+  let restored;w.context.window.restoreDeckWorkspace=deck=>restored=deck;
+  w.context.window.workspace.deckUpdated('original',saved);
+  assert.equal(restored,undefined);
+  w.context.currentChatId='original';w.get('history').querySelectorAll=()=>[];
+  await w.context.window.workspace.restoreChat('original','Robot XYZ');
+  assert.deepEqual(restored,saved);
+});
+
+
+test('Cmd+R immediately after editing restores a user-scoped pending snapshot before its save completes',async()=>{
+  const storage=new Map();
+  const sessionStorage={getItem:key=>storage.get(key)||null,setItem:(key,value)=>storage.set(key,value),removeItem:key=>storage.delete(key)};
+  const w=setup();await tick();w.context.currentChatId='original';
+  w.get('body').dataset.userId='1';w.context.sessionStorage=sessionStorage;
+  const snapshot={code:null,layout:{platform:'Robot XYZ',positions:[{id:'2',labware:'reservoir'}]},changes:[]};
+  w.context.window.snapshotDeckWorkspace=()=>structuredClone(snapshot);
+  w.context.window.workspace.scheduleDeckSave();
+  assert.equal(w.calls.some(call=>call.url==='/chat/original/workspace' && call.method==='PUT'),false);
+  assert.equal(storage.size,1);
+  const fresh=setup();await tick();fresh.context.currentChatId='original';
+  fresh.get('body').dataset.userId='1';fresh.context.sessionStorage=sessionStorage;
+  fresh.get('history').querySelectorAll=()=>[];
+  let restored;fresh.context.window.restoreDeckWorkspace=deck=>restored=deck;
+  await fresh.context.window.workspace.restoreChat('original','Robot XYZ');
+  assert.deepEqual(JSON.parse(JSON.stringify(restored.layout)),snapshot.layout);
+  const other=setup();await tick();other.context.currentChatId='original';
+  other.get('body').dataset.userId='2';other.context.sessionStorage=sessionStorage;
+  other.get('history').querySelectorAll=()=>[];
+  let leaked=false;other.context.window.restoreDeckWorkspace=()=>leaked=true;
+  await other.context.window.workspace.restoreChat('original','Robot XYZ');
+  assert.equal(leaked,false);
+});
+
+test('a successful save clears only its matching pending recovery copy',async()=>{
+  const w=setup();await tick();w.context.currentChatId='original';w.get('body').dataset.userId='1';
+  const storage=new Map();w.context.sessionStorage={getItem:key=>storage.get(key)||null,setItem:(key,value)=>storage.set(key,value),removeItem:key=>storage.delete(key)};
+  w.context.window.snapshotDeckWorkspace=()=>({code:null,layout:{platform:'Robot XYZ'},changes:[]});
+  w.context.window.workspace.scheduleDeckSave();assert.equal(storage.size,1);
+  await w.context.window.workspace.rememberDeck();assert.equal(storage.size,0);
+});
+
+test('a device preparation chat is remembered as the chat to reopen on refresh',async()=>{
+  const w=setup();await tick();const saved=new Map();
+  w.context.localStorage.setItem=(key,value)=>saved.set(key,value);
+  w.deferValidation(Promise.resolve({name:'Robot XYZ',chat_id:'prepared-chat'}));
+  await w.context.window.workspace.selectLandingDevice('Robot XYZ',true);
+  assert.equal(saved.get('lastChatId'),'prepared-chat');
 });

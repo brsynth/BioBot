@@ -108,10 +108,12 @@
 .workspace-app .deck-panel-header {align-items:center; gap:10px}
 .workspace-app .deck-panel-header .workbench-identity {flex:1 1 180px}
 .workspace-app .deck-panel-header #deck-playback-host {flex:0 1 350px; min-width:270px; border:0; background:transparent}
-.workspace-app #deck-playback-host .anim-playback-bar {position:relative; display:block; padding:0; margin:0; background:transparent}
+.workspace-app #deck-playback-host .anim-playback-bar {position:static; display:block; padding:0; margin:0; background:transparent}
 .workspace-app #deck-playback-host .anim-controls-row {display:flex; flex-wrap:nowrap; gap:5px; min-width:0; margin:0}
-.workspace-app #deck-playback-host .anim-step-desc {position:absolute; top:calc(100% + 9px); left:0; max-width:420px; padding:10px 12px; border:1px solid #e6e8ed; border-radius:8px; background:white; box-shadow:0 4px 12px #20304915; display:none; z-index:30}
-.workspace-app #deck-playback-host:hover .anim-step-desc,.workspace-app #deck-playback-host:focus-within .anim-step-desc {display:block}
+#deck-playback-step-host {position:absolute; top:8px; left:20px; right:20px; z-index:10; background:transparent; pointer-events:none}
+#deck-playback-step-host:empty,
+.workspace-app #deck-playback-step-host .anim-step-desc:empty {display:none}
+.workspace-app #deck-playback-step-host .anim-step-desc {position:static; display:block; width:100%; min-width:0; min-height:1.8em; box-sizing:border-box; margin:0; padding:4px 0; border:0; border-radius:0; background:transparent; box-shadow:none; line-height:1.4; text-align:center; overflow-wrap:anywhere}
 #deck-playback-host .anim-scrubber {flex:1; min-width:35px; width:70px}
 #deck-playback-host .anim-transport {gap:2px; flex:none}
 #deck-playback-host .anim-btn {width:27px; height:30px; min-width:0; padding:2px}
@@ -194,7 +196,7 @@
 /* Deck controls share the model row, below the global navigation. */
 .workspace-app #deck-inspector[hidden] {display:none!important}
 body.clean-shell .app-banner {flex-wrap:nowrap;gap:10px}
-body.clean-shell #deck-panel .deck-panel-header {display:flex;align-items:center;flex:none;min-width:0;height:auto;min-height:54px;padding:8px 20px;border:0;box-shadow:none;gap:10px;flex-wrap:nowrap;background:transparent}
+body.clean-shell #deck-panel .deck-panel-header {display:flex;align-items:center;flex:none;min-width:0;height:auto;min-height:54px;padding:8px 20px;border:0;box-shadow:none;gap:10px;flex-wrap:nowrap;background:var(--deck-chrome)}
 body.clean-shell #deck-panel .workbench-identity {display:contents}
 body.clean-shell #deck-panel #deck-device-name {display:block;flex:0 1 260px;min-width:100px;max-width:28vw;margin:0;font-size:14px;letter-spacing:0;text-transform:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 body.clean-shell #deck-panel #deck-name {display:flex;align-items:center;flex:0 1 220px;gap:4px;min-width:100px;white-space:nowrap}

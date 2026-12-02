@@ -1047,6 +1047,56 @@ def reconnect_chat_stream(chat_id):
     return chat_run_response(chat_id, user_id, run["id"], run["message_id"])
 
 
+def _apply_chat_deck_edit(chat_id, user_id, snapshot, operations, api_key):
+    """Change only this owner's workspace, using the same pending-edit model as the deck UI."""
+    from deck_edits import apply_deck_edits, resolve_catalog_item
+    conn = get_db_connection()
+    try:
+        with conn:
+            row = fetchone_dict(conn, "SELECT workspace_state, device_name FROM chat_names WHERE chat_id=%s AND user_id=%s AND deleted_at IS NULL FOR UPDATE", (chat_id, user_id))
+            if not row:
+                raise ValueError("Chat not found.")
+            current = snapshot or (json.loads(decrypt_message(row["workspace_state"])) if row["workspace_state"] else None)
+            if not current:
+                raise ValueError("Open a device deck before editing its items.")
+            if current["layout"].get("platform") != row["device_name"]:
+                raise ValueError("Use the device selected for this chat.")
+            updated = apply_deck_edits(current, operations, lambda name, kind, pos:
+                resolve_catalog_item(row["device_name"], name, kind, pos, api_key))
+            execute(conn, "UPDATE chat_names SET workspace_state=%s WHERE chat_id=%s AND user_id=%s AND deleted_at IS NULL",
+                    (encrypt_message(json.dumps(updated)), chat_id, user_id))
+        return updated
+    finally:
+        conn.close()
+
+
+@app.route("/chat/<chat_id>/workspace", methods=["GET", "PUT"])
+def chat_workspace(chat_id):
+    user_id = session.get("user")
+    if not user_id:
+        return jsonify({"error": "Not logged in"}), 403
+    conn = get_db_connection()
+    try:
+        row = fetchone_dict(conn, "SELECT workspace_state, device_name FROM chat_names WHERE chat_id=%s AND user_id=%s AND deleted_at IS NULL", (chat_id, user_id))
+        if not row:
+            return jsonify({"error": "Chat not found"}), 404
+        if request.method == "GET":
+            return jsonify(json.loads(decrypt_message(row["workspace_state"])) if row["workspace_state"] else None)
+        from workspace_context import validate_workspace_snapshot
+        try:
+            snapshot = request.get_json(silent=True)
+            saved = validate_workspace_snapshot(snapshot)
+            if row["device_name"] and snapshot["layout"].get("platform") != row["device_name"]:
+                raise ValueError("Use the device selected for this chat.")
+        except (ValueError, TypeError) as error:
+            return jsonify({"error": str(error)}), 400
+        execute(conn, "UPDATE chat_names SET workspace_state=%s WHERE chat_id=%s AND user_id=%s AND deleted_at IS NULL",
+                (encrypt_message(saved), chat_id, user_id), commit=True)
+        return jsonify({"saved": True})
+    finally:
+        conn.close()
+
+
 @app.route("/chat/<chat_id>/read", methods=["POST"])
 def mark_chat_read(chat_id):
     user_id = session.get("user")
@@ -1105,6 +1155,16 @@ def chat_stream(chat_id):
         return jsonify({"error": "Message required"}), 400
     user_message = user_message.strip()
     deck_layout = data.get("deck_layout")
+    workspace_snapshot = data.get("workspace_snapshot")
+    if workspace_snapshot is not None:
+        from workspace_context import validate_workspace_snapshot
+        try:
+            validate_workspace_snapshot(workspace_snapshot)
+        except (ValueError, TypeError) as error:
+            return jsonify({"error": str(error)}), 400
+    workspace_protocol = data.get("workspace_protocol")
+    if workspace_protocol is not None and (not isinstance(workspace_protocol, str) or len(workspace_protocol) > 2_000_000):
+        return jsonify({"error": "Invalid workspace protocol"}), 400
     debug_logs = data.get("debug") is True and _user_is_admin(user_id)
     if deck_layout is not None:
         from deck_library import clean_layout
@@ -1220,16 +1280,19 @@ def chat_stream(chat_id):
     messages = [{"role": r["role"], "content": decrypt_message(r["content"])} for r in rows]
     if device:
         messages.insert(max(0, len(messages) - 1), {"role": "assistant", "content": f"The device for this chat is locked to: {device}. Work only for this device."})
+    from workspace_context import DECK_MESSAGE, PROTOCOL_MESSAGE
+    if workspace_protocol and workspace_protocol.strip():
+        messages.insert(max(0, len(messages) - 1), {"role": "assistant", "content": PROTOCOL_MESSAGE + "\n" + workspace_protocol})
     if deck_layout is not None:
         import json
-        messages.insert(max(0, len(messages) - 1), {"role": "assistant", "content": "The user selected this physical deck configuration. Preserve its hardware and positions when generating the protocol. Coordinates describe displayed loading positions, not internal operating geometry: " + json.dumps(deck_layout)})
+        messages.insert(max(0, len(messages) - 1), {"role": "assistant", "content": DECK_MESSAGE + " Preserve its current labware and instruments except for changes explicitly requested by the user. Keep documented positions and fixed hardware. Coordinates describe displayed loading positions, not internal operating geometry: " + json.dumps(deck_layout)})
 
     # ---- STREAM RESPONSE ----
     def generate():
         full_reply = ""
         detected_format = "text"
 
-        from engine import RAG_STATUS_PREFIX, FAILED_CODE_MARKER, FORMAT_MARKER
+        from engine import RAG_STATUS_PREFIX, FAILED_CODE_MARKER, FORMAT_MARKER, DECK_EDIT_MARKER
         
         try:
             if preparing_device_job:
@@ -1271,6 +1334,16 @@ def chat_stream(chat_id):
                     yield "__STATUS__:__FORMAT__:" + detected_format + "\n"
                     if not chunk:
                         continue
+                if chunk.startswith(DECK_EDIT_MARKER):
+                    plan = json.loads(chunk[len(DECK_EDIT_MARKER):])
+                    if plan.get("operations"):
+                        updated = _apply_chat_deck_edit(chat_id, user_id, workspace_snapshot, plan["operations"], user_api_key)
+                        yield "__STATUS__:__DECK_UPDATED__:" + json.dumps(updated) + "\n"
+                        chunk = plan["message"] or "Updated your deck."
+                        if updated.get("code") and updated.get("changes"):
+                            chunk += " Select Ready to reconcile these deck changes with the existing protocol."
+                    else:
+                        chunk = plan.get("message") or "Which deck item would you like to change?"
                 full_reply += chunk
                 # Protocol output is delivered only after its deck and playback are persisted.
                 if detected_format == "text":

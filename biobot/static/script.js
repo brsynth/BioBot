@@ -734,7 +734,7 @@ async function loadChatHistory(chatId) {
   syncChatActivity();
   if (job) {
     chatHistoryElem.appendChild(job.view);
-    window.workspace?.restoreChat(chatId, job.device);
+    await window.workspace?.restoreChat(chatId, job.device);
     return;
   }
 
@@ -752,7 +752,7 @@ async function loadChatHistory(chatId) {
     const messages = await res.json();
     if (currentChatId !== chatId || loadVersion !== chatLoadVersion) return;
     renderChatMessages(messages);
-    window.workspace?.restoreChat(chatId);
+    await window.workspace?.restoreChat(chatId);
   } catch (e) {
     alert(e.message);
   }
@@ -1049,6 +1049,7 @@ async function sendMessage(edit = {}) {
     try { await window.workspace?.ensureChat(); }
     catch (error) { if (error.name !== "AbortError") alert(error.message); return; }
   }
+  if (!edit.resume) await window.workspace?.rememberDeck?.();
   if (!edit.resume && (!currentChatId || isTyping)) return;
   if (!edit.resume) window.workspace?.enterChat();
   const chatId = edit.chatId || currentChatId;
@@ -1066,6 +1067,8 @@ async function sendMessage(edit = {}) {
   syncChatActivity();
   const addReply = (text, sender, id) => addMessage(text, sender, id, view);
   const deckLayout = edit.resume ? undefined : window.workspace?.generationLayout();
+  const workspaceProtocol = edit.resume ? undefined : window.getWorkspaceProtocol?.()?.code;
+  const workspaceSnapshot = edit.resume ? undefined : window.workspace?.requestSnapshot?.();
   const device = edit.resume ? resumedDevice : window.workspace?.deviceContext;
   job.device = device;
 
@@ -1102,7 +1105,7 @@ async function sendMessage(edit = {}) {
     const res = await fetch(`/chat/${chatId}/stream`, edit.resume ? {signal:requestController.signal} : {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ message, message_id: edit.messageId, deck_layout: deckLayout, device, debug: document.getElementById("debug-logs")?.checked === true }),
+      body: JSON.stringify({ message, message_id: edit.messageId, deck_layout: deckLayout, workspace_protocol: workspaceProtocol, workspace_snapshot: workspaceSnapshot, device, debug: document.getElementById("debug-logs")?.checked === true }),
       signal: requestController.signal,
     });
 
@@ -1136,6 +1139,10 @@ async function sendMessage(edit = {}) {
       if (part.type === "status") {
         if (part.content.startsWith("__FORMAT__:")) {
           replyFormat = part.content.slice("__FORMAT__:".length);
+          continue;
+        }
+        if (part.content.startsWith("__DECK_UPDATED__:")) {
+          window.workspace?.deckUpdated?.(chatId, JSON.parse(part.content.slice("__DECK_UPDATED__:".length)));
           continue;
         }
         if (part.content.startsWith("__DEVICE__:")) {

@@ -15,6 +15,7 @@ from documentation_index import load_or_build_index, get_text_embedding_with_ret
 from feasibility_check import check_feasibility, format_feasibility_response
 from handlers import detect_handler
 from questionnaire import check_sufficient_info
+from workspace_context import DECK_MESSAGE, WORKSPACE_GUIDANCE, current_workspace_context
 import protocol_lang
 
 
@@ -335,7 +336,7 @@ Query: {question}
 
         last_code = code
 
-        print(f"STEP:Attempt {attempt} — validating via {strategy_label}...", flush=True)
+        print("STEP:Checking the generated code...", flush=True)
         time.sleep(1)
         log(f"ATTEMPT {attempt} — CODE", code)
         passed, feedback = validate_code(code, handler_config, retrieved_chunks, question)
@@ -361,7 +362,7 @@ Query: {question}
             return code, retrieved_chunks, retrieved_sources, attempt, "", code
             
 
-        print(f"STEP:Validation failed on attempt {attempt} — correcting errors...", flush=True)
+        print("STEP:Correcting issues found during code checks...", flush=True)
         prompt = f"""
 The following {output_type} output for the {handler_name} platform has issues:
 
@@ -394,7 +395,6 @@ def _expected_end_state(question, protocol):
     return answer.get("expected", []) if isinstance(answer, dict) else []
 
 
-DECK_MESSAGE = "The user selected this physical deck configuration."
 
 
 def deck_positions(history):
@@ -427,7 +427,8 @@ def design_protocol(question, chunks, index, handler_config, max_attempts=3, pos
               + f"\nRequest: {question}")
     expected, text, problems = None, "", []
     for attempt in range(1, max_attempts + 1):
-        print(f"STEP:Attempt {attempt} — writing and checking the protocol...", flush=True)
+        print("STEP:Preparing and checking your protocol..." if attempt == 1 else "STEP:Correcting issues found during protocol checks...", flush=True)
+        log(f"PROTOCOL ATTEMPT {attempt}")
         try:
             text = strip_code_fences(run_gpt(prompt))
             protocol = json.loads(text)
@@ -504,6 +505,9 @@ if export_mode:
 else:
     search_query = None
     consolidated_query = consolidate_request(user_query, chat_history, user_api_key)
+    workspace = current_workspace_context(chat_history)
+    if workspace:
+        consolidated_query += "\n\n" + WORKSPACE_GUIDANCE + "\nCurrent workspace (apply the latest requested changes to this baseline):\n" + workspace
     # 2b. Feasibility check — is the protocol physically/logically possible?
     print("STEP:Checking protocol feasibility...", flush=True)
     feasibility_result = check_feasibility(consolidated_query, user_api_key)

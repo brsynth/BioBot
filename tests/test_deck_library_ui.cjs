@@ -1335,3 +1335,15 @@ test('workspace snapshots restore labware, pending edits and the discard baselin
   assert.equal(w.context.window.getWorkspaceProtocol().code,null);
   assert.equal(w.requests.length,0);
 });
+
+test('current step is outside the playback banner in the separate row below the header',()=>{
+  const w=setup(),panel=element('aside'),frame=element('div'),banner=element('div'),stepRow=element('div');
+  frame.className='deck-device-frame';panel.appendChild(frame);
+  w.context.document.getElementById=id=>({'deck-panel':panel,'deck-playback-host':banner,'deck-playback-step-host':stepRow}[id] || null);
+  w.context._initAnimation(w.context.state);
+  assert.equal(banner.children.length,1);
+  assert.equal(banner.querySelector('.anim-step-desc'),null);
+  assert.equal(stepRow.children.length,1);
+  assert.equal(stepRow.children[0].id,'anim-step-desc');
+  assert.equal(stepRow.children[0].attributes.role,'status');
+});

@@ -123,6 +123,7 @@ async function parseDeckFromCode(code, sourceBlock, templateId = null) {
       _deckAbort = null;
       if (container) container.inert = false;
       window.workspace?.syncActions();
+      window.workspace?.scheduleDeckSave?.();
     }
   }
 }
@@ -1838,6 +1839,7 @@ function _renderApplyBar() {
   const disabled = !!window.workspace?.readOnly || _libraryEditing || _applyingChanges || _pendingChanges.length === 0;
   if (discard) discard.disabled = disabled;
   _trackEditHistory();
+  window.workspace?.scheduleDeckSave?.();
   if (apply) {
     apply.disabled = disabled || !!document.getElementById("protocol-parameter-fields")?.querySelector("input:invalid");
     apply.textContent = _applyingChanges ? "Applying…" : (document.getElementById("deck-inspector") ? "Ready" : "Apply");
@@ -2227,6 +2229,7 @@ function clearDeckPanel({keepOpen = false} = {}) {
   // Animation cleanup
   _animSteps = []; _animStepIndex = -1; _animPlaying = false; _animBusy = false;
   if (_animTimer) { clearInterval(_animTimer); _animTimer = null; }
+  document.getElementById("anim-step-desc")?.remove();
   const playbar = document.getElementById("anim-playback-bar");
   if (playbar) playbar.remove();
   _removeTipOverlay();
@@ -2376,6 +2379,7 @@ function _revealCodeLine(pre, line) {
 // ============================================================
 
 function _initAnimation(state) {
+  document.getElementById("anim-step-desc")?.remove();
   document.getElementById("anim-playback-bar")?.remove();
   _animSteps = state.steps || [];
   _animStepIndex = -1;
@@ -2386,6 +2390,7 @@ function _initAnimation(state) {
 }
 
 function _renderPlaybackControls(pending = false) {
+  document.getElementById("anim-step-desc")?.remove();
   let bar = document.getElementById("anim-playback-bar");
   if (bar) bar.remove();
 
@@ -2401,9 +2406,8 @@ function _renderPlaybackControls(pending = false) {
   const desc = document.createElement("div");
   desc.id = "anim-step-desc";
   desc.className = "anim-step-desc";
-  desc.textContent = pending ? "Updating saved playback…" : "Press play to animate protocol steps";
+  desc.textContent = pending ? "Updating saved playback…" : "";
   desc.setAttribute("role", "status");
-  bar.appendChild(desc);
 
   // Controls row
   const controls = document.createElement("div");
@@ -2469,6 +2473,8 @@ function _renderPlaybackControls(pending = false) {
     for (const control of [...transport.children, scrubber, speed]) control.disabled = true;
   }
   bar.appendChild(controls);
+  // Overlay steps on the deck canvas without changing its layout or position.
+  (document.getElementById("deck-playback-step-host") || bar).appendChild(desc);
 
   (document.getElementById("deck-playback-host") || frame).appendChild(bar);
 }
@@ -2816,7 +2822,7 @@ function _updateStepDescription(step, colors) {
   if (!desc) return;
 
   if (!step) {
-    desc.innerHTML = '<span class="anim-step-idle">Press play to animate protocol steps</span>';
+    desc.textContent = "";
     return;
   }
 
@@ -3132,7 +3138,7 @@ window.getWorkspaceProtocol = () => ({code: _currentCode, pending: !!_deckAbort 
   edited: _pendingChanges.length > 0 && !_applyingChanges && !_libraryEditing && !_deckAbort,  // unapplied edits only
   invalid: !!document.getElementById("protocol-parameter-fields")?.querySelector("input:invalid")});
 // Keep a chat's editable deck independently of generated messages and device defaults.
-window.snapshotDeckWorkspace = () => _currentState && !_deckAbort ? JSON.parse(JSON.stringify({
+window.snapshotDeckWorkspace = () => _currentState && !_deckAbort && !_libraryEditing && !_applyingChanges ? JSON.parse(JSON.stringify({
   code: _currentCode, originalCode: _originalCode, layout: _currentState,
   originalLayout: _originalState, changes: _pendingChanges,
 })) : null;

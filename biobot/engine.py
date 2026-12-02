@@ -9,6 +9,7 @@ import tempfile
 from config import get_api_key
 from model_settings import model_for
 from questionnaire import check_sufficient_info
+from workspace_context import WORKSPACE_GUIDANCE
     
 
 def get_openai_client(api_key=None):
@@ -136,19 +137,23 @@ def classify_prompt(prompt, chat_history=None, model_name=None, api_key=None):
             "role": "system",
             "content": """You are an intent classifier for BioBot, an AI assistant specialized in laboratory automation and programmable biology systems.
 
-You will be given a user message, and optionally the recent conversation that preceded it. Your task is to classify ONLY the user's LATEST message into one of three categories:
+You will be given a user message, and optionally the recent conversation that preceded it. Your task is to classify ONLY the user's LATEST message into one of four categories:
 
 1. "code"
    The user wants to generate, modify, extend, correct, or complete a laboratory automation script or protocol, including terse requests that omit a verb.
 
    Examples:
    - Generate a protocol to transfer the requested volume on my device.
-   - Change the instrument to the model I specified.
    - Add a mixing step to the existing protocol.
    - Fix the error in the generated script.
    - The user provides missing protocol parameters requested by BioBot during an unfinished code-generation workflow.
 
-2. "general"
+2. "deck"
+   The user wants to edit the current visual deck setup: add, remove, replace, rename or relocate labware or change instruments. This applies before and after a protocol exists. It does NOT request new experimental steps or a rewritten protocol.
+   Examples: "replace the reservoir with a plate", "move that plate to slot 3", "remove the tip rack", "change the deck pipette".
+   A physical movement to be executed during an experiment, or a change to experimental steps, volumes, timing or temperatures, belongs to "code" instead. A request to do a deck change AND generate/revise experimental operations belongs to "code".
+
+3. "general"
    The user asks a question, requests an explanation, or seeks information about laboratory automation, biology instruments, protocols, or previously generated code, WITHOUT requesting code generation or modification.
 
    Examples:
@@ -159,7 +164,7 @@ You will be given a user message, and optionally the recent conversation that pr
    - What is the difference between these two instrument models?
    - Why did you choose this pipette?
 
-3. "out"
+4. "out"
    The user's request is unrelated to laboratory automation.
 
 IMPORTANT CLASSIFICATION RULES:
@@ -169,12 +174,12 @@ IMPORTANT CLASSIFICATION RULES:
 - Use conversation history to understand references, pronouns, and the context of the request, NOT to automatically assume that the user wants to continue generating code.
 - A previous code-generation request does NOT mean that subsequent messages should be classified as "code".
 - Questions about previously generated code, its execution, functionality, parameters, or usage must be classified as "general" unless the user explicitly requests a modification or new code.
-- If the user explicitly asks to modify, extend, correct, or regenerate code, classify as "code".
+- If the user explicitly asks to modify, extend, correct, or regenerate the experimental protocol, classify as "code". An edit only to the visual deck is "deck", even when a protocol already exists.
 - If BioBot previously requested missing protocol parameters and the user provides those parameters, classify as "code".
 - Even when a code-generation workflow is pending, an explicit informational question must be classified as "general".
 - Do not interpret every message related to an existing protocol as a request to generate code.
 
-Return ONLY one word: code, general, or out. No explanation, no punctuation."""
+Return ONLY one word: code, deck, general, or out. No explanation, no punctuation."""
         },
         {
             "role": "user",
@@ -195,7 +200,8 @@ def run_gpt_stream(chat_history, model=None, api_key=None):
     system_msg = next((m for m in chat_history if m["role"] == "system"), None)
     non_system_msgs = [m for m in chat_history if m["role"] != "system"]
     non_system_msgs = non_system_msgs[-9:]
-    messages = [system_msg] + non_system_msgs if system_msg else non_system_msgs
+    workspace_system = {"role": "system", "content": ((system_msg["content"] + "\n\n") if system_msg else "") + WORKSPACE_GUIDANCE}
+    messages = [workspace_system] + non_system_msgs
 
     response = client.responses.create(
         model=model,
@@ -226,21 +232,27 @@ RAG_QUESTIONS_PREFIX = "QUESTIONS:"
 FAILED_CODE_MARKER = "__FAILED_CODE__:"
 FORMAT_MARKER = "__FORMAT__:"
 QUESTIONS_MARKER = "__QUESTIONS__:"
+DECK_EDIT_MARKER = "__DECK_EDIT__:"
 
 RUNNING = {}  # run key (chat id) -> generation process, so a run can be stopped
 
 
 def process_user_query(user_query, chat_history, model, api_key=None, export=False, debug=False, device=None, run_key=None):
     history = [msg for msg in chat_history]
-    if export:
-        classification = "code"
-    elif os.environ.get("BIOBOT_SKIP_SUFFICIENT_CHECK"):
-        classification = classify_prompt(user_query, chat_history=history, api_key=api_key)
-    else:
+    classification = "code" if export else classify_prompt(user_query, chat_history=history, api_key=api_key)
+    if classification == "deck":
+        def _deck_generator():
+            yield RAG_STATUS_PREFIX + "Updating your deck…"
+            from deck_edits import plan_deck_edit
+            plan = plan_deck_edit(user_query, history, get_openai_client(api_key), model_for("main"))
+            yield FORMAT_MARKER + "text\n" + DECK_EDIT_MARKER + json.dumps(plan)
+        return _deck_generator()
+    if classification == "code" and not export and not os.environ.get("BIOBOT_SKIP_SUFFICIENT_CHECK"):
         assessment = check_sufficient_info(user_query, history, api_key or get_api_key(), allow_general=True)
         if isinstance(assessment, dict):
             return iter([QUESTIONS_MARKER + json.dumps(assessment)])
-        classification = "code" if assessment is None else "general"
+        if assessment is not None:
+            classification = "general"
 
     if classification == "code":
         def _rag_generator():

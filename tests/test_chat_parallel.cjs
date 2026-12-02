@@ -246,3 +246,27 @@ test('chat navigation saves the outgoing deck before changing the active chat',a
   await w.ctx.createNewChat({persist:false});
   assert.deepEqual(saved,['a','b']);
 });
+
+test('chat sends the current protocol after visual edits instead of relying on older messages',async()=>{
+  const w=setup();
+  const current='{"program":[],"labware":[{"id":"reservoir","position":"2"}]}';
+  w.ctx.window.getWorkspaceProtocol=()=>({code:current});
+  const request=w.ctx.sendMessage({message:'Move the reservoir to position 3'});await tick();
+  assert.equal(w.requests.at(-1).body.workspace_protocol,current);
+  w.streams.get('a')('Updated');await request;
+});
+
+test('deck edit replies update the private workspace without opening a generated protocol',async()=>{
+  const w=setup(),updates=[];
+  w.ctx.window.workspace.deckUpdated=(chat,snapshot)=>updates.push({chat,snapshot});
+  const snapshot={code:null,layout:{platform:'Robot XYZ',positions:[{id:'2',labware:'reservoir'}]},changes:[]};
+  const request=w.ctx.sendMessage({message:'Move the reservoir to position 2'});await tick();
+  w.streams.get('a')('__STATUS__:Updating your deck…\n__STATUS__:__FORMAT__:text\n__STATUS__:__DECK_UPDATED__:'+JSON.stringify(snapshot)+'\nMoved the reservoir.');
+  await request;
+  assert.equal(updates.length,1);
+  assert.equal(updates[0].chat,'a');
+  assert.deepEqual(JSON.parse(JSON.stringify(updates[0].snapshot)),snapshot);
+  assert.equal(w.decks.length,0);
+  assert.equal(w.jobs.get('a').status,'done');
+  assert.equal(w.jobs.get('a').view.querySelectorAll('.protocol-deck-link').length,0);
+});

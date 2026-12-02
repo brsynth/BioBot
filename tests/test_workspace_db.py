@@ -65,6 +65,27 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(response.status_code, 201)
         return response.get_json()["id"]
 
+    def test_private_deck_survives_fresh_page_session(self):
+        chat_id = self.client.post("/chat", json={}).get_json()["chat_id"]
+        snapshot = {"code": None, "originalCode": None, "sourceCode": None, "changes": [],
+                    "layout": {"platform": "Robot XYZ", "layout_type": "grid", "positions": [
+                        {"id": "1", "labware": "plate_96", "type": "plate"},
+                        {"id": "2", "labware": "reservoir", "type": "reservoir"}]}}
+        url = f"/chat/{chat_id}/workspace"
+        self.assertEqual(self.client.put(url, json=snapshot).status_code, 200)
+        conn = self.connection()
+        with conn, conn.cursor() as cursor:
+            cursor.execute("SELECT workspace_state FROM chat_names WHERE chat_id=%s", (chat_id,))
+            self.assertTrue(cursor.fetchone()[0].startswith("gAAAAA"))
+        conn.close()
+        # Cmd+R starts a new page session: no in-memory deck cache participates.
+        self.client = self.server.app.test_client()
+        self.login(1)
+        self.assertEqual(self.client.get(url).get_json(), snapshot)
+        self.login(2)
+        self.assertEqual(self.client.get(url).status_code, 404)
+        self.assertEqual(self.client.put(url, json=snapshot).status_code, 404)
+
     def test_protocol_snapshot_is_encrypted_and_private(self):
         protocol_id = self.save()
         conn = self.connection()

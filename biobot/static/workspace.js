@@ -10,7 +10,8 @@
   const actions = document.getElementById("protocol-actions");
   const notice = document.getElementById("protocol-notice");
   const chats = new Map();
-  const chatDecks = new Map();
+  const chatDecks = new Map(), deckSaveTimers = new Map(), deckSaveQueues = new Map(), savedDeckVersions = new Map();
+  let restoringDeck = false;
   let selectedDevice = "", protocolName = "", sourceProtocol = null, creating = null, deviceRequest = null, pageVersion = 0;
   let landingSelection = null, landingChecking = false;
   let noticeTimer, libraryProtocol = null, exportRunning = false, exportReady = false, exportCurrent = false;
@@ -190,6 +191,7 @@
     leaveProtocol();
     window.floatingChat?.detach();
     window.setInspectorVisible?.(false);
+    restoringDeck = false;
     pageVersion++; creating = null;
     deviceRequest?.abort(); deviceRequest = null;
     selectedDevice = ""; protocolName = ""; sourceProtocol = null;
@@ -205,7 +207,10 @@
     syncActions();
   }
   async function ensureChat() {
-    if (currentChatId) return currentChatId;
+    if (currentChatId) {
+      localStorage.setItem("lastChatId", currentChatId);
+      return currentChatId;
+    }
     const version = pageVersion;
     if (!creating) creating = json("/chat", post({ protocol_id: sourceProtocol, device: selectedDevice, prepare_device: !!landingSelection?.ready })).then(async data => {
       if (version !== pageVersion) throw new DOMException("Chat changed", "AbortError");
@@ -348,6 +353,8 @@
     } catch (error) { console.warn("Device preview:", error.message); }
   }
   function syncActions() {
+    const restoreDefault = document.getElementById("deck-restore-default-btn");
+    if (restoreDefault) restoreDefault.disabled = !selectedDevice || !!libraryProtocol || isTyping || !!deviceRequest || restoringDeck;
     syncNameActions();
     const protocol = window.getWorkspaceProtocol?.();
     const disabled = !protocol?.code || protocol.pending || isTyping;
@@ -363,7 +370,7 @@
       const icon = document.getElementById(id);
       if (icon) icon.hidden = !libraryProtocol;
     }
-    sendBtn.disabled = isTyping || !!libraryProtocol || !!deviceRequest || !!(protocol?.code && protocol.pending);
+    sendBtn.disabled = isTyping || !!libraryProtocol || !!deviceRequest || restoringDeck || !!(protocol?.code && protocol.pending);
   }
   function deckChanged(state) {
     foldParameters?.(!!foldedChats()[currentChatId], false);
@@ -531,33 +538,109 @@
       await window.parseDeckFromCode(protocol.code);
     } catch (error) {if (error.name !== "AbortError") showNotice(error.message);}
   });
-  function rememberDeck(chatId = currentChatId) {
-    if (!chatId || libraryProtocol) return;
-    const snapshot = window.snapshotDeckWorkspace?.();
-    if (snapshot) chatDecks.set(chatId, snapshot);
+  function deckRecoveryKey(chatId) {
+    const user = document.body.dataset.userId;
+    return user ? `biobot-pending-deck:${user}:${chatId}` : null;
   }
+  function pendingDeck(chatId) {
+    try {
+      const key = deckRecoveryKey(chatId);
+      return key ? JSON.parse(sessionStorage.getItem(key) || "null") : null;
+    } catch (_) {return null;}
+  }
+  function keepPendingDeck(chatId, snapshot) {
+    try {
+      const key = deckRecoveryKey(chatId);
+      if (key) sessionStorage.setItem(key, JSON.stringify(snapshot));
+    } catch (_) { /* Server saving remains available when browser storage is full or disabled. */ }
+  }
+  function clearPendingDeck(chatId, savedBody) {
+    try {
+      const key = deckRecoveryKey(chatId);
+      if (key && (!savedBody || sessionStorage.getItem(key) === savedBody)) sessionStorage.removeItem(key);
+    } catch (_) {}
+  }
+  function saveDeck(chatId) {
+    clearTimeout(deckSaveTimers.get(chatId)); deckSaveTimers.delete(chatId);
+    const snapshot = chatDecks.get(chatId);
+    if (!snapshot) return Promise.resolve(false);
+    const body = JSON.stringify(snapshot);
+    const queue = (deckSaveQueues.get(chatId) || Promise.resolve()).then(async () => {
+      if (savedDeckVersions.get(chatId) === body) {clearPendingDeck(chatId, body); return true;}
+      await json(`/chat/${chatId}/workspace`, {method:"PUT", headers:{"Content-Type":"application/json"}, body, keepalive:body.length < 60000});
+      savedDeckVersions.set(chatId, body);
+      clearPendingDeck(chatId, body);
+      return true;
+    }).catch(error => {
+      if (currentChatId === chatId) showNotice(`Your deck could not be saved: ${error.message}`, true);
+      return false;
+    });
+    deckSaveQueues.set(chatId, queue);
+    return queue;
+  }
+  function rememberDeck(chatId = currentChatId, immediate = true) {
+    if (!chatId || libraryProtocol || restoringDeck) return;
+    const snapshot = window.snapshotDeckWorkspace?.();
+    if (!snapshot) return;
+    const links = chatHistoryElem.querySelectorAll?.(".protocol-deck-link") || [];
+    snapshot.sourceCode = links.length ? links[links.length - 1]._protocolCode : snapshot.code;
+    chatDecks.set(chatId, snapshot);
+    keepPendingDeck(chatId, snapshot);
+    clearTimeout(deckSaveTimers.get(chatId));
+    if (immediate) return saveDeck(chatId);
+    deckSaveTimers.set(chatId, setTimeout(() => saveDeck(chatId), 300));
+  }
+  window.addEventListener?.("pagehide", () => {rememberDeck(); for (const id of deckSaveTimers.keys()) saveDeck(id);});
+  document.getElementById("deck-restore-default-btn")?.addEventListener("click", async () => {
+    if (!selectedDevice || isTyping || libraryProtocol || restoringDeck || deviceRequest) return;
+    const state = await chooseDevice(selectedDevice);  // No template id means the shared device default.
+    if (!state) return;
+    if (await rememberDeck()) showNotice("Shared default deck restored in this chat.");
+  });
   function switchChat() {
     leaveProtocol();
     window.floatingChat?.detach();
     window.setInspectorVisible?.(false);
+    restoringDeck = false;
     pageVersion++; creating = null; deviceRequest?.abort(); deviceRequest = null;
     protocolName = ""; sourceProtocol = null; selectedDevice = "";
   }
-  function restoreChat(chatId, device) {
-    pageVersion++;
+  async function restoreChat(chatId, device) {
+    const version = ++pageVersion;
     deviceRequest?.abort(); deviceRequest = null;
     selectedDevice = device || chats.get(chatId)?.device || "";
     deviceSelect.value = selectedDevice;
-    const links = chatHistoryElem.querySelectorAll(".protocol-deck-link");
-    const link = links.length ? links[links.length - 1] : null;
-    const saved = chatDecks.get(chatId);
-    // A reply completed while away: open its new protocol. Otherwise retain all user edits.
-    if (saved && (!link || link._protocolCode === saved.code)) {
-      window.restoreDeckWorkspace(saved, link);
-    } else if (link) window.parseDeckFromCode(link._protocolCode, link);
-    else if (selectedDevice) {
-      if (isTyping) chooseDetectedDevice(selectedDevice);
-      else chooseDevice(selectedDevice);
+    restoringDeck = true; syncActions();
+    try {
+      if (!chatDecks.has(chatId)) {
+        const recovery = pendingDeck(chatId);
+        let saved;
+        try { saved = await json(`/chat/${chatId}/workspace`); }
+        catch (error) {if (!recovery) throw error;}
+        if (version !== pageVersion || currentChatId !== chatId) return;
+        if (recovery?.layout) saved = recovery;
+        if (saved) {
+          chatDecks.set(chatId, saved);
+          if (!recovery) savedDeckVersions.set(chatId, JSON.stringify(saved));
+        }
+      }
+      if (version !== pageVersion || currentChatId !== chatId) return;
+      const links = chatHistoryElem.querySelectorAll(".protocol-deck-link");
+      const link = links.length ? links[links.length - 1] : null;
+      const saved = chatDecks.get(chatId);
+      const baseline = saved && ("sourceCode" in saved ? saved.sourceCode : saved.code);
+      restoringDeck = false;
+      // A newer reply supersedes the saved workspace; otherwise keep all private edits.
+      if (saved && (!link || link._protocolCode === baseline)) window.restoreDeckWorkspace(saved, link);
+      else if (link) await window.parseDeckFromCode(link._protocolCode, link);
+      else if (selectedDevice) {
+        if (isTyping) await chooseDetectedDevice(selectedDevice);
+        else await chooseDevice(selectedDevice);
+      }
+    } catch (error) {
+      if (version === pageVersion) showNotice(`Your saved deck could not be loaded: ${error.message}`, true);
+    } finally {
+      if (version === pageVersion) {restoringDeck = false; syncActions();}
     }
   }
 
@@ -755,7 +838,21 @@
     }, needsDevice(chatId) {
       const chat = chats.get(chatId);
       return !!chat && !chat.device && chat.has_messages === false && !chat.run;
-    }, switchChat, rememberDeck, refreshTrash, landing, enterChat, ensureChat, analyzingIcon, chooseDevice, selectLandingDevice, chooseSeries, deviceDetected,
+    }, requestSnapshot() {
+      const snapshot = window.snapshotDeckWorkspace?.();
+      if (!snapshot) return undefined;
+      const links = chatHistoryElem.querySelectorAll?.(".protocol-deck-link") || [];
+      snapshot.sourceCode = links.length ? links[links.length - 1]._protocolCode : snapshot.code;
+      return snapshot;
+    }, deckUpdated(chatId, snapshot) {
+      clearPendingDeck(chatId);
+      chatDecks.set(chatId, snapshot);
+      savedDeckVersions.set(chatId, JSON.stringify(snapshot));
+      if (currentChatId === chatId) {
+        const links = chatHistoryElem.querySelectorAll?.(".protocol-deck-link") || [];
+        window.restoreDeckWorkspace(snapshot, links.length ? links[links.length - 1] : null);
+      }
+    }, switchChat, rememberDeck, scheduleDeckSave: () => rememberDeck(currentChatId, false), refreshTrash, landing, enterChat, ensureChat, analyzingIcon, chooseDevice, selectLandingDevice, chooseSeries, deviceDetected,
     clearDeviceChoices() {
       if (deviceRequest) return;
       document.getElementById("device-choice-status").textContent = "";
@@ -783,7 +880,7 @@
     get choosingDevice() {return document.body.classList.contains("landing");},
     get readOnly() {return !!libraryProtocol;},
     get deviceContext() {return selectedDevice;},
-    get busy() {const protocol = window.getWorkspaceProtocol?.(); return !!libraryProtocol || landingChecking || !!deviceRequest || !!(protocol?.code && protocol.pending);} };
+    get busy() {const protocol = window.getWorkspaceProtocol?.(); return !!libraryProtocol || restoringDeck || landingChecking || !!deviceRequest || !!(protocol?.code && protocol.pending);} };
   Promise.all([refreshDevices(), refreshProtocols()]).catch(error => {showNotice(error.message);});
   refreshCatalogStatus();
 })();

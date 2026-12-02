@@ -56,9 +56,25 @@ writing the first prompt. There is no separate protocol question or device
 attachment on the landing page. Preparation progress and retryable errors remain
 visible while the device is being checked. A pending preparation and its workspace
 reuse the same private chat rather than creating duplicates.
-Switching chats within the open page preserves each chat’s configured deck and
-unapplied edits while a request runs. Returning after generation completes opens
-the new protocol result. These workspace snapshots last for the current page session.
+Deck configurations, visual metadata and unapplied edits are saved privately per
+user and chat, encrypted alongside the conversation. They survive chat switches
+and page reloads. A user-scoped, same-tab recovery copy protects edits while a
+server save is pending and is removed after a successful save. A newer generated
+result supersedes the earlier snapshot.
+**Restore default deck** replaces only the current chat’s private workspace with
+the shared device default; it does not modify the shared template or other users’
+decks. Restoring the default clears the current protocol from the workspace;
+earlier protocol messages remain in the chat history.
+Chat requests include the latest workspace protocol as well as the current deck,
+so chat can revise labware, positions and protocol settings without asking users
+to paste code. Requested changes override the current configuration; other items
+are preserved. A lightweight intent classifier routes deck-only requests to a direct workspace
+editor and informational questions to chat. Neither enters protocol setup,
+questionnaires, feasibility checks, generation or simulation. Hardware replacements
+use the device catalog. With an existing protocol, deck edits are pending like
+manual edits: **Ready** reconciles them with the existing protocol. Requests to
+create or change experimental operations use the protocol pipeline. Use
+**Generate code** to export the updated protocol as a device script.
 
 Every physical model remains independently selectable even when documented models
 share a programming engine. Manufacturer sources must establish compatible APIs

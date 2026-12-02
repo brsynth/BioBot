@@ -35,6 +35,12 @@ def variant(**changes):
 
 
 class ExpansionTests(unittest.TestCase):
+    def test_deck_only_configuration_has_no_invented_operations(self):
+        protocol = variant(program=[], instruments=[], liquids=[], parameters={})
+        result = lang.expand(protocol)
+        self.assertEqual(result['steps'], [])
+        self.assertTrue(protocol['labware'])
+
     def test_serial_dilution_volumes_and_mixtures(self):
         result = lang.expand(DILUTION)
         self.assertEqual(len([s for s in result["steps"] if s["action"] == "transfer"]), 11)
