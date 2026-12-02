@@ -64,6 +64,22 @@ test('deck slots retain explicit proportions instead of stretching across the vi
   assert.equal(grid.style.gridTemplateRows, 'repeat(1, auto)');
 });
 
+test('declared labware with unresolved identifiers renders on saved decks without inventing catalog ids',()=>{
+  const w=setup();
+  const pos={id:'A1',variable:'reservoir',labware:null,labware_display:null,type:'12-channel reservoir',
+    well_rows:1,well_columns:12,well_count:12};
+  const slot=w.context._createSlot(pos);
+  assert.match(slot.className,/filled/);
+  assert.match(slot.className,/reservoir/);
+  assert.equal((slot.innerHTML.match(/data-well=/g)||[]).length,12);
+  assert.match(slot.dataset.tip,/Hardware definition not resolved/);
+  assert.match(slot.attributes['aria-label'],/12-channel reservoir at position A1/);
+  assert.equal(pos.labware,null);
+  assert.equal(w.context._deckAreaType('96-well plate',null),'plate');
+  assert.equal(w.context._deckAreaType('epT.I.P.S. Motion Racks, 300 µL',null),'tiprack');
+  assert.equal(w.context._hasDeckLabware({id:'B2',labware:null,type:'empty',variable:'old_name'}),false);
+});
+
 test('a failed deck cannot be exported until a valid workspace is loaded',()=>{
   const w=setup();
   assert.equal(w.context.window.getWorkspaceProtocol().invalid,false);

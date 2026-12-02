@@ -949,11 +949,22 @@ function _renderPlateMap(plate, role, slotId, posData) {
 // ============================================================
 
 function _deckAreaType(type, labware) {
-  const key = String(type || "").toLowerCase().replace(/[\s_-]/g, "");
+  const key = String(type || "").toLowerCase().replace(/[^a-z0-9]/g, "");
   if (key.endsWith("plate")) return "plate";
+  if (key.endsWith('reservoir')) return 'reservoir';
+  if (/tiprack|tips.*rack/.test(key)) return 'tiprack';
   if (key.endsWith("trash") || key.endsWith("waste")) return "trash";
   if (!key || key === "labware" || key === "empty" && labware) return _guessType(labware);
   return key;
+}
+
+function _hasDeckLabware(pos) {
+  // A declared protocol item still occupies a position when its catalog identifier is unresolved.
+  return !!pos.labware || !!(pos.variable && pos.type && pos.type !== 'empty');
+}
+
+function _deckLabwareLabel(pos) {
+  return pos.labware_display || pos.labware || (_hasDeckLabware(pos) ? pos.type || pos.variable : 'Empty position');
 }
 
 function _deckRole(pos) {
@@ -971,7 +982,7 @@ function _deckRole(pos) {
 
 function _createSlot(pos) {
   const slot = document.createElement("div");
-  const filled = !!pos.labware;
+  const filled = _hasDeckLabware(pos);
   const slotType = _deckAreaType(pos.type, pos.labware);
   slot.className = `deck-slot ${filled ? "filled" : "empty"} ${slotType}`;
   slot.dataset.id = pos.id;
@@ -996,7 +1007,7 @@ function _createSlot(pos) {
   }
 
   const placeholder = slot.querySelector(".slot-hardware-placeholder");
-  if (placeholder) placeholder.textContent = pos.labware_display || pos.labware || pos.id;
+  if (placeholder) placeholder.textContent = _deckLabwareLabel(pos);
 
   _bindDeckArea(slot, pos.id, pos);
 
@@ -1014,6 +1025,8 @@ function _renderSlotInterior(type, pos) {
     return _renderMiniPlate(pos, "mini-tip");
   }
   if (type === "reservoir") {
+    if (Number.isInteger(pos.well_rows) && Number.isInteger(pos.well_columns)
+        && pos.well_rows * pos.well_columns > 1) return _renderMiniPlate(pos,'mini-well');
     return `<div class="slot-reservoir-visual">
       <div class="reservoir-trough"></div>
     </div>`;
@@ -1334,13 +1347,13 @@ function _fixedDeckArea(pos) {
 }
 
 function _movableDeckArea(pos) {
-  return !!pos.labware && !_fixedDeckArea(pos);
+  return _hasDeckLabware(pos) && !_fixedDeckArea(pos);
 }
 
 function _bindDeckArea(area, id, pos) {
   // Every layout draws the item filling its area; its identity is shown on hover.
-  if ((pos.labware || pos.module) && !area.dataset.tip) area.dataset.tip = [`Position ${id}`, _deckRole(pos),
-    pos.labware_display || _shorten(pos.labware), pos.module].filter(Boolean).join("\n");
+  if ((_hasDeckLabware(pos) || pos.module) && !area.dataset.tip) area.dataset.tip = [`Position ${id}`, _deckRole(pos),
+    _deckLabwareLabel(pos), pos.module, !pos.labware && _hasDeckLabware(pos) ? 'Hardware definition not resolved' : ''].filter(Boolean).join("\n");
   if (area.dataset.tip) {
     area.addEventListener("mousemove", event => _showDeckTooltip(area, event));
     area.addEventListener("mouseleave", _hideDeckTooltip);
@@ -1351,14 +1364,14 @@ function _bindDeckArea(area, id, pos) {
   }
   // A fixed position (e.g. a built-in plate stage) can still receive labware while empty; only built-in hardware
   // (modules, trash) cannot. This is shared by every device.
-  const empty = !pos.labware && !["trash", "module", "instrument"].includes(_deckAreaType(pos.type, pos.labware));
+  const empty = !_hasDeckLabware(pos) && !["trash", "module", "instrument"].includes(_deckAreaType(pos.type, pos.labware));
   const movable = _movableDeckArea(pos);
   if (movable) {
     const remove = document.createElement("button");
     remove.type = "button";
     remove.className = "deck-slot-remove";
     remove.title = "Remove item";
-    remove.setAttribute("aria-label", `Remove ${pos.labware_display || pos.labware} from position ${id}`);
+    remove.setAttribute("aria-label", `Remove ${_deckLabwareLabel(pos)} from position ${id}`);
     remove.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M19 6v14H5V6m4 0V3h6v3"/></svg>';
     remove.addEventListener("click", event => {
       event.stopPropagation(); _stopDeckAnimation(); _applyChange(id, null, pos.labware);
@@ -1370,7 +1383,7 @@ function _bindDeckArea(area, id, pos) {
   area.tabIndex = 0;
   if (empty || movable) {
     area.setAttribute("role", empty ? "button" : "group");
-    area.setAttribute("aria-label", `${empty ? "Add hardware" : pos.labware_display || pos.labware} at position ${id}`);
+    area.setAttribute("aria-label", `${empty ? "Add hardware" : _deckLabwareLabel(pos)} at position ${id}`);
   }
   function activate() {
     _hideDeckTooltip();
@@ -3244,13 +3257,13 @@ function _inspectDeckItem(id, pos, area) {
   setInspectorVisible(true);
   const empty = document.getElementById("inspector-empty"); if (empty) empty.hidden = true;
   _renderInspectorSummary(panel,
-    `${pos.labware_display || pos.labware || "Empty position"} · ${id}`,
-    [pos.labware ? "Loaded" : "Empty", pos.well_count ? `${pos.well_count} wells` : "", pos.module || ""].filter(Boolean).join(" · "));
+    `${_deckLabwareLabel(pos)} · ${id}`,
+    [pos.labware ? "Loaded" : _hasDeckLabware(pos) ? 'Hardware definition not resolved' : "Empty", pos.well_count ? `${pos.well_count} wells` : "", pos.module || ""].filter(Boolean).join(" · "));
   if (!window.workspace?.readOnly && !_fixedDeckArea(pos)) {
     const change = document.createElement("button"); change.type = "button"; change.className = "workspace-button";
     change.classList.add("inspector-change");
-    change.textContent = pos.labware ? "✎" : "+";
-    change.title = pos.labware ? "Change labware" : "Add labware";
+    change.textContent = _hasDeckLabware(pos) ? "✎" : "+";
+    change.title = _hasDeckLabware(pos) ? "Change labware" : "Add labware";
     change.setAttribute("aria-label", change.title);
     change.addEventListener("click", () => _showSelector(id, pos.labware || null)); panel.appendChild(change);
   }

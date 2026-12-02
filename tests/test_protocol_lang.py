@@ -35,6 +35,17 @@ def variant(**changes):
 
 
 class ExpansionTests(unittest.TestCase):
+    def test_unresolved_hardware_keeps_its_label_and_declared_geometry_without_inventing_an_identifier(self):
+        protocol=variant()
+        protocol['labware'][0].update(identifier=None,type='96-well plate')
+        protocol['labware'][1].update(identifier=None,type='12-channel reservoir')
+        binding=lang.binding(protocol)
+        self.assertIsNone(binding['positions'][0]['labware'])
+        self.assertEqual(binding['positions'][0]['labware_display'],'96-well plate')
+        self.assertEqual(binding['positions'][1]['labware_display'],'12-channel reservoir')
+        self.assertEqual(binding['positions'][1]['well_count'],12)
+        self.assertEqual(binding['positions'][0]['well_count'],96)
+
     def test_empty_destination_can_declare_zero_initial_liquid(self):
         protocol = variant(liquids=DILUTION['liquids'] + [{'name':'water','at':'plate:A1','volume_ul':0}],
                            program=[{'transfer':{'from':'res:A1','to':'plate:A1','volume':50}}])

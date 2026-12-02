@@ -267,6 +267,8 @@ def compose_state(layout, binding):
                 raise ValueError(f"This deck has no position {patch.get('id')} required by the protocol.")
             continue
         pos.update({key: patch[key] for key in ("labware", "labware_display", "variable", "type", "module") if key in patch})
+        if not pos.get('labware_display') and pos.get('variable') and pos.get('type') not in (None,'','empty'):
+            pos['labware_display'] = pos['type'] or pos['variable']
         for key in ("well_count", "well_rows", "well_columns"):
             value = patch.get(key)
             if type(value) is int and 0 < value <= 4096:

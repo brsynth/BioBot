@@ -462,7 +462,7 @@ def _binding(protocol, result):
         parameters.append(item)
     return {"title": protocol.get("description", ""), "steps": result["steps"], "initial_wells": result["initial_wells"],
             "parameters": parameters, "parameter_constraints": [],
-            "positions": [{"id": str(lab.get("position")), "labware": lab.get("identifier"), "labware_display": lab.get("name") or lab.get("identifier"),
+            "positions": [{"id": str(lab.get("position")), "labware": lab.get("identifier"), "labware_display": lab.get("name") or lab.get("identifier") or lab.get("type") or lab.get("id"),
                            "variable": lab.get("id"), "type": lab.get("type", "plate"), "module": None,
                            **({"well_rows": lab["rows"], "well_columns": lab["columns"], "well_count": lab["rows"] * lab["columns"]}
                               if type(lab.get("rows")) is int and type(lab.get("columns")) is int else {})}

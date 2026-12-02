@@ -26,6 +26,16 @@ def layout():
 
 
 class DeckGeometryTests(unittest.TestCase):
+    def test_cached_bindings_with_null_hardware_identifiers_recover_display_labels(self):
+        binding={'positions':[{'id':'source','labware':None,'labware_display':None,
+            'variable':'reservoir','type':'12-channel reservoir','well_rows':1,'well_columns':12,'well_count':12}]}
+        state=library.compose_state(layout(),binding)
+        source=state['positions'][0]
+        self.assertIsNone(source['labware'])
+        self.assertEqual(source['labware_display'],'12-channel reservoir')
+        self.assertEqual(source['well_count'],12)
+        self.assertIsNone(binding['positions'][0]['labware_display'])
+
     def test_configurability_survives_layout_storage_and_protocol_composition(self):
         state = layout()
         state['positions'][0].update(fixed=True, configurable=True)
