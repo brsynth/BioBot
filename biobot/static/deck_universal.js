@@ -24,6 +24,7 @@ let _libraryBeforeEdit = null;
 let _deckFitObserver = null;
 let _draggedDeckArea = null;
 let _applyingChanges = false;
+let _materialSequence = 0;
 let _parameterAbort = null;
 
 // Animation state
@@ -1026,19 +1027,43 @@ function _renderSlotInterior(type, pos) {
   }
   if (type === "reservoir") {
     if (Number.isInteger(pos.well_rows) && Number.isInteger(pos.well_columns)
-        && pos.well_rows * pos.well_columns > 1) return _renderMiniPlate(pos,'mini-well');
-    return `<div class="slot-reservoir-visual">
-      <div class="reservoir-trough"></div>
-    </div>`;
+        && pos.well_rows * pos.well_columns > 1) return _renderMiniPlate(pos,'mini-well',true);
+    return _renderMaterialContainer("reservoir", pos);
   }
   if (type === "tuberack") {
     return _renderMiniPlate(pos, "mini-tube");
   }
   if (type === "trash") {
-    return `<div class="slot-trash-visual">🗑</div>`;
+    return _renderMaterialContainer("trash", pos);
   }
   // Keep documented hardware visible even when no detailed drawing is available.
-  return `<div class="slot-hardware-placeholder"></div>`;
+  return `<div class="slot-hardware-placeholder material-unknown"></div>`;
+}
+
+// Decorative photographs supply materials only. Catalog geometry and protocol
+// state remain authoritative, including for devices discovered in the future.
+function _materialDefinitions(tiles) {
+  const prefix = `deck-material-${++_materialSequence}`;
+  const paints = {};
+  const patterns = Object.entries(tiles).map(([name, [x, y]]) => {
+    paints[name] = `url(#${prefix}-${name})`;
+    return `<pattern id="${prefix}-${name}" width="1" height="1" viewBox="${x} ${y} 1 1" preserveAspectRatio="xMidYMid slice"><image href="/static/assets/labware/item-materials.png" width="3" height="3"/></pattern>`;
+  }).join("");
+  return {defs:`<defs>${patterns}</defs>`, paints};
+}
+
+function _renderMaterialContainer(type, pos) {
+  const ratio = _footprintRatio(pos) || 1.5;
+  const width = 100 * ratio;
+  // Nine-slice the generic material: corners and rim thickness remain constant
+  // while the empty interior follows the item's documented footprint.
+  const edge = Math.min(16,width/3), x = [0,edge,width-edge,width], y = [0,16,84,100];
+  const source = [0,.16,.84,1], tile = type === "trash" ? 1 : 0;
+  let slices = "";
+  for (let row=0; row<3; row++) for (let col=0; col<3; col++) {
+    slices += `<svg x="${x[col]}" y="${y[row]}" width="${x[col+1]-x[col]+(col<2?.1:0)}" height="${y[row+1]-y[row]+(row<2?.1:0)}" viewBox="${tile+source[col]} ${2+source[row]} ${source[col+1]-source[col]} ${source[row+1]-source[row]}" preserveAspectRatio="none" overflow="hidden"><image href="/static/assets/labware/item-materials.png" width="3" height="3"/></svg>`;
+  }
+  return `<svg class="slot-container-material fit-item" style="--item-ratio:${ratio}" viewBox="0 0 ${width} 100" role="img" aria-label="${type === "trash" ? "Waste container" : "Reservoir"}">${slices}</svg>`;
 }
 
 function _renderHardwareVisual(visual) {
@@ -1054,10 +1079,12 @@ function _renderHardwareVisual(visual) {
     const radius = Number.isFinite(part.radius) ? Math.max(0, Math.min(part.radius, width / 2, height / 2)) : 0;
     return `<rect ${attrs} x="${x}" y="${y}" width="${width}" height="${height}" rx="${radius}"/>`;
   }).join("");
-  return shapes ? `<svg class="slot-hardware-visual" viewBox="0 0 100 100" role="img" aria-label="Hardware schematic">${shapes}</svg>` : "";
+  if (!shapes) return "";
+  const {defs, paints} = _materialDefinitions({body:[2,1], inset:[2,2], accent:[1,1]});
+  return `<svg class="slot-hardware-visual material-hardware" style="--hardware-body:${paints.body};--hardware-inset:${paints.inset};--hardware-accent:${paints.accent}" viewBox="0 0 100 100" role="img" aria-label="Hardware schematic with photographic materials">${defs}${shapes}</svg>`;
 }
 
-function _renderMiniPlate(pos, wellClass) {
+function _renderMiniPlate(pos, wellClass, reservoir = false) {
   // Prefer declared geometry; older bindings can still identify a named well count.
   const namedCount = String(pos.labware || "").match(/(?:^|[_ -])(\d+)[_ -]?(?:well|tip|tube)/i);
   const count = Number(pos.well_count || pos.format || namedCount?.[1]);
@@ -1067,8 +1094,16 @@ function _renderMiniPlate(pos, wellClass) {
   if (!declared) return _renderHardwareVisual(pos.visual) || `<span class="slot-well-count">${count} wells · Well layout unspecified</span>`;
   const rows = pos.well_rows;
   const cols = pos.well_columns;
+  // Reservoir channels span the physical footprint, rather than a square well grid.
+  const drawingHeight = reservoir && _itemRatio(pos.aspect_ratio) ? cols / _itemRatio(pos.aspect_ratio) : rows;
+  const channelHeight = drawingHeight / rows;
 
-  let html = `<svg class="slot-mini-grid" viewBox="0 0 ${cols} ${rows}" preserveAspectRatio="xMidYMid meet" role="group" aria-label="${count} wells">`;
+  const material = wellClass === "mini-tip" || wellClass === "mini-tube" || reservoir;
+  const {defs, paints} = material
+    ? _materialDefinitions({present:reservoir ? [0,2] : [wellClass === "mini-tip" ? 0 : 2,0], empty:[1,0], body:[wellClass === "mini-tip" ? 0 : 1,1]})
+    : {defs:"", paints:{}};
+  let html = `<svg class="slot-mini-grid${material ? " photographic-rack" : ""}" style="${material ? `--well-present:${paints.present};--well-empty:${paints.empty};--rack-body:${paints.body}` : ""}" viewBox="0 0 ${cols} ${drawingHeight}" preserveAspectRatio="xMidYMid meet" role="group" aria-label="${count} ${reservoir ? "reservoir channels" : "wells"}">${defs}`;
+  if (material) html += `<rect class="rack-material-body" width="${cols}" height="${drawingHeight}" rx="0.22"/>`;
   const rowLabels = Array.from({ length: rows }, (_, index) => {
     let label = "", number = index + 1;
     while (number > 0) { number--; label = String.fromCharCode(65 + number % 26) + label; number = Math.floor(number / 26); }
@@ -1078,7 +1113,11 @@ function _renderMiniPlate(pos, wellClass) {
     for (let c = 0; c < cols; c++) {
       if (count > 0 && r * cols + c >= count) continue;
       const wellId = `${rowLabels[r]}${c + 1}`;
-      html += `<circle class="${wellClass} deck-well" data-well="${wellId}" cx="${c + 0.5}" cy="${r + 0.5}" r="0.36" vector-effect="non-scaling-stroke"></circle>`;
+      html += reservoir
+        ? `<rect class="${wellClass} deck-well" data-well="${wellId}" x="${c+.08}" y="${r*channelHeight+.08}" width=".84" height="${Math.max(.01,channelHeight-.16)}" rx=".08" vector-effect="non-scaling-stroke"/>`
+        : `<circle class="${wellClass} deck-well" data-well="${wellId}" cx="${c + 0.5}" cy="${r + 0.5}" r="${material ? 0.48 : 0.36}" vector-effect="non-scaling-stroke"></circle>`;
+      if (reservoir) html += `<rect class="material-liquid" x="${c+.16}" y="${r*channelHeight+.16}" width=".68" height="${Math.max(.01,channelHeight-.32)}" rx=".06" pointer-events="none"/>`;
+      else if (material && wellClass !== "mini-tip") html += `<circle class="material-liquid" cx="${c+.5}" cy="${r+.5}" r=".26" pointer-events="none"/>`;
     }
   }
   html += `</svg>`;
@@ -2667,6 +2706,8 @@ function _renderWellDetails(state, contents) {
   const value = contents.get(slot)?.get(well);
   const tips = _deckAreaType(pos?.type, pos?.labware) === "tiprack";
   const present = value?.occupied ?? tips;
+  const area = _deckAreaType(pos?.type, pos?.labware);
+  const kind = area === "reservoir" ? "reservoir" : area === "tuberack" ? "tube" : _inspectionRole(pos || {}, state) === "source" ? "dark" : "clear";
   panel.replaceChildren(); panel.hidden = false;
   setInspectorVisible(true);
   const empty = document.getElementById("inspector-empty");
@@ -2679,6 +2720,10 @@ function _renderWellDetails(state, contents) {
     const composition = present && !tips && value?.liquids?.length
       ? _wellLiquidParts(value).map(liquid => `${liquid.name}: ${_formatWellVolume(liquid.volume_ul)}`).join(", ") : "";
     _renderInspectorSummary(panel, `Well ${well} · ${name} · ${slot}`, [status, volume, composition].filter(Boolean).join(" · "));
+    const drawing = document.createElement("div");
+    drawing.className = "well-detail-drawing inspector-subpart-preview";
+    drawing.innerHTML = _wellDetailDrawing(value, tips, present, kind);
+    panel.appendChild(drawing);
     return;
   }
   const header = document.createElement("div"); header.className = "well-details-header";
@@ -2692,7 +2737,7 @@ function _renderWellDetails(state, contents) {
   const coordinates = /^([A-Za-z]+)(\d+)$/.exec(well);
   if (coordinates) line(`Row ${coordinates[1].toUpperCase()} · Column ${coordinates[2]}`);
   const drawing = document.createElement("div"); drawing.className = "well-detail-drawing";
-  drawing.innerHTML = _wellDetailDrawing(value, tips, present); panel.appendChild(drawing);
+  drawing.innerHTML = _wellDetailDrawing(value, tips, present, kind); panel.appendChild(drawing);
   if (present && !tips) {
     const legend = document.createElement("div"); legend.className = "well-liquid-legend";
     for (const [index, liquid] of _wellLiquidParts(value).entries()) {
@@ -2721,23 +2766,26 @@ function _wellLiquidParts(value) {
   return liquids.length ? liquids : [{name:"Liquid", volume_ul:value?.volume_ul}];
 }
 
-function _wellDetailDrawing(value, tips, present) {
-  const outline = 'fill="none" stroke="currentColor" stroke-width="3" stroke-linejoin="round"';
-  if (tips) return `<svg viewBox="0 0 180 130" role="img" aria-label="${present ? "Tip present" : "Empty tip position"}">${present
-    ? `<path d="M65 10h50l-9 55-12 52h-8L74 65Z" fill="#d6b578" stroke="currentColor" stroke-width="2"/><path d="M65 22h50" ${outline}/>`
-    : `<ellipse cx="90" cy="65" rx="30" ry="18" ${outline}/>`}</svg>`;
-  const liquids = _wellLiquidParts(value);
-  const known = liquids.length > 0 && liquids.every(item => Number.isFinite(item.volume_ul) && item.volume_ul >= 0);
-  const total = known ? liquids.reduce((sum, item) => sum + item.volume_ul, 0) : 0;
-  let bands = "", bottom = 114;
+// Overhead photograph of the well, from the same material images as the deck. The liquid tint is the
+// volume-weighted mix of the protocol's components; well state always comes from data, never from the photo.
+function _wellDetailDrawing(value, tips, present, kind = "clear") {
+  const atlas = (x, y) => `<svg width="120" height="120" viewBox="${x} ${y} 1 1" preserveAspectRatio="xMidYMid slice"><image href="/static/assets/labware/item-materials.png" width="3" height="3"/></svg>`;
+  if (tips) return `<svg viewBox="0 0 120 120" role="img" aria-label="${present ? "Tip present" : "Empty tip position"}">${atlas(present ? 0 : 1, 0)}</svg>`;
+  const crop = {clear:[134, 106, 68, 65], dark:[115, 799, 36, 36]}[kind];
+  const photo = crop
+    ? `<svg width="120" height="120" viewBox="${crop.join(" ")}" preserveAspectRatio="xMidYMid slice"><image href="/static/assets/labware/plate-materials.jpg" width="1086" height="1448"/></svg>`
+    : atlas(kind === "reservoir" ? 0 : 2, kind === "reservoir" ? 2 : 0);
+  let liquid = "";
   if (present) {
-    for (const [index, liquid] of (liquids.length ? liquids : [{}]).entries()) {
-      const height = known && total > 0 ? 100 * liquid.volume_ul / total : 100 / liquids.length;
-      bottom -= height;
-      bands += `<rect x="50" y="${bottom}" width="80" height="${height}" fill="${WELL_LIQUID_COLORS[index % WELL_LIQUID_COLORS.length]}"/>`;
-    }
+    const parts = _wellLiquidParts(value);
+    const weights = parts.map(item => Number.isFinite(item.volume_ul) && item.volume_ul > 0 ? item.volume_ul : 0);
+    const sum = weights.reduce((a, b) => a + b, 0);
+    const rgb = [0, 2, 4].map(offset => Math.round(parts.reduce((acc, _, index) =>
+      acc + parseInt(WELL_LIQUID_COLORS[index % WELL_LIQUID_COLORS.length].slice(1 + offset, 3 + offset), 16) * (sum ? weights[index] / sum : 1 / parts.length), 0)));
+    const shape = kind === "reservoir" ? '<rect x="22" y="22" width="76" height="76" rx="8"' : '<circle cx="60" cy="60" r="38"';
+    liquid = `<defs><radialGradient id="well-detail-meniscus" cx=".35" cy=".3" r=".75"><stop offset="0" stop-color="#fff" stop-opacity=".55"/><stop offset=".45" stop-color="#fff" stop-opacity="0"/><stop offset="1" stop-color="#000" stop-opacity=".25"/></radialGradient></defs>${shape} fill="rgb(${rgb})" fill-opacity=".72" style="mix-blend-mode:multiply"/>${shape} fill="url(#well-detail-meniscus)"/>`;
   }
-  return `<svg viewBox="36 4 108 124" role="img" aria-label="${present ? "Well liquid composition, schematic bands" : "Empty well"}"><defs><clipPath id="well-detail-interior"><path d="M50 14h80v88q0 12-12 12H62q-12 0-12-12Z"/></clipPath></defs><g clip-path="url(#well-detail-interior)">${bands}</g><path d="M50 14v88q0 12 12 12h56q12 0 12-12V14M44 14h12m68 0h12" ${outline}/></svg>`;
+  return `<svg viewBox="0 0 120 120" role="img" aria-label="${present ? "Well with liquid, overhead view" : "Empty well, overhead view"}">${photo}${liquid}</svg>`;
 }
 
 function _bindWellCardDrag(handle, panel) {

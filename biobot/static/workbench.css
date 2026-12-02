@@ -21,6 +21,10 @@
 #deck-inspector .well-details p {font-size:12px; line-height:1.6; overflow-wrap:anywhere}
 #deck-inspector .well-detail-drawing svg {max-height:110px}
 #deck-inspector .well-detail-drawing {margin:12px 0}
+#deck-inspector .inspector-subpart-preview {justify-content:center}
+#deck-inspector .inspector-subpart-preview svg {flex:0 1 auto; width:100%; height:160px; max-height:160px}
+.workspace-app #deck-inspector #well-details:has(.inspector-subpart-preview) {height:20rem; padding-right:0}
+#deck-inspector #well-details:has(.inspector-subpart-preview) > p {padding-right:52px}
 #deck-inspector .protocol-parameters {margin:16px 0 0; padding:18px 0 0; border:0; border-top:1px solid var(--border); border-radius:0; background:transparent; max-height:none; overflow:visible}
 #deck-inspector .protocol-parameter-fields {display:grid; grid-template-columns:minmax(0,1fr); gap:15px}
 #deck-inspector .protocol-parameter-fields input,#deck-inspector .protocol-parameter-fields select {width:100%; box-sizing:border-box}
@@ -246,3 +250,23 @@ body.clean-shell #deck-panel .deck-history {position:static;flex:none;gap:4px}
 .workspace-app .deck-slot[draggable="true"] :is(.slot-mini-grid,.deck-plate-grid-wrapper,.photographic-surface,.photographic-wells,.deck-well) {cursor:grab;user-select:none;-webkit-user-select:none}
 .workspace-app .deck-slot[draggable="true"]:active,
 .workspace-app .deck-slot[draggable="true"]:active :is(.slot-mini-grid,.deck-plate-grid-wrapper,.photographic-surface,.photographic-wells,.deck-well) {cursor:grabbing}
+
+/* Shared photographic materials for existing and newly discovered hardware. */
+.workspace-app .deck-slot :is(.photographic-rack,.slot-container-material) {display:block;box-sizing:border-box;overflow:hidden;padding:0;border:0;border-radius:8px;background:transparent;filter:drop-shadow(0 4px 3px #14213035)}
+.workspace-app .deck-slot .photographic-rack {box-shadow:inset 0 1px 2px #ffffff90,0 3px 4px #17233a22}
+.workspace-app .photographic-rack .rack-material-body {fill:var(--rack-body);stroke:#ffffff80;stroke-width:.025}
+.workspace-app .deck-slot .photographic-rack .deck-well {fill:var(--well-present);stroke:none;filter:none;background:transparent;transition:none}
+.workspace-app .deck-slot.tiprack .photographic-rack .mini-tip:not(.well-occupied) {fill:var(--well-empty)}
+.workspace-app .deck-slot .photographic-rack .material-liquid {fill:#3aab9e85;opacity:0}
+.workspace-app .deck-slot .photographic-rack .well-source + .material-liquid {opacity:1}
+.workspace-app .deck-slot .photographic-rack .well-dest + .material-liquid {fill:#9570cd85;opacity:1}
+.workspace-app .deck-slot .photographic-rack .deck-well:is(.well-selected,:focus-visible) {stroke:var(--accent);stroke-width:2px;outline:none}
+.workspace-app .deck-slot .photographic-rack .deck-well.well-anim-active {stroke:var(--anim-color,#80d4bc);stroke-width:3px}
+.workspace-app .slot-hardware-visual.material-hardware .hardware-body {fill:var(--hardware-body);stroke:#f6f7f9;stroke-width:.7px}
+.workspace-app .slot-hardware-visual.material-hardware .hardware-inset {fill:var(--hardware-inset);stroke:#677482;stroke-width:.8px}
+.workspace-app .slot-hardware-visual.material-hardware .hardware-accent {fill:var(--hardware-accent);stroke:#e6f4ff;stroke-width:.5px}
+.workspace-app .slot-hardware-placeholder.material-unknown {background-image:linear-gradient(#e9edf122,#e9edf122),url('/static/assets/labware/item-materials.png');background-size:100% 100%,300% 300%;background-position:center,100% 50%;color:#203041;text-shadow:0 1px 2px #fff;border:1px solid #89939d;box-shadow:inset 0 1px 2px #fff,0 4px 5px #17233a25}
+.workspace-app .deck-slot.filled:not(.deck-plate-section) > .slot-container-material {flex:1 1 auto;width:100%;height:100%;max-width:100%;max-height:100%}
+.workspace-app .deck-slot.filled:not(.deck-plate-section) > .slot-container-material.fit-item {flex:none;width:min(100cqw,100cqh * var(--item-ratio));height:auto;max-width:none;max-height:none;aspect-ratio:var(--item-ratio)}
+.workspace-app .deck-slot.tiprack .photographic-rack .mini-tip.well-occupied {fill:var(--well-present);stroke:none;background:transparent}
+.workspace-app .deck-slot:is(.tiprack,.tuberack,.reservoir) .slot-mini-grid.photographic-rack {padding:0;border:0;background:transparent}

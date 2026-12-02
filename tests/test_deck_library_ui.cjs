@@ -274,21 +274,21 @@ test('legacy parallel-channel dilution playback calculates every final well volu
   assert.equal(final.get('reservoir').get('A12').volume_ul,800);
 });
 
-test('well detail drawing clips component bands to the rounded interior and rounds display volumes', () => {
+test('well detail drawing shows an overhead photograph tinted by the mixed liquid', () => {
   const w=setup();
   const drawing=w.context._wellDetailDrawing({liquids:[{name:'Buffer',volume_ul:80},{name:'Sample',volume_ul:20}]},false,true);
-  assert.match(drawing,/height="80"/);
-  assert.match(drawing,/height="20"/);
-  assert.match(drawing,/clip-path="url\(#well-detail-interior\)"/);
-  assert.match(drawing,/<clipPath/);
+  assert.match(drawing,/plate-materials\.jpg/);
+  assert.match(drawing,/fill="rgb\(/);
+  assert.match(w.context._wellDetailDrawing({},false,true,'dark'),/viewBox="115 799/);
+  assert.match(w.context._wellDetailDrawing({},false,true,'reservoir'),/item-materials\.png/);
   assert.equal(w.context._formatWellVolume(33.333333333), '33.33 µL');
   assert.equal(w.context._formatWellVolume(0.000123456), '0.0001235 µL');
   assert.equal(w.context._formatWellVolume(100), '100 µL');
   assert.equal(w.context._formatWellVolume(undefined), 'volume unknown');
-  assert.equal(w.context._wellDetailDrawing({},false,false).includes('<rect'),false);
+  assert.equal(w.context._wellDetailDrawing({},false,false).includes('rgb('),false);
   assert.match(w.context._wellDetailDrawing({},true,true),/Tip present/);
   const unknown=w.context._wellDetailDrawing({liquids:[{name:'<script>bad</script>'}]},false,true);
-  assert.match(unknown,/height="100"/);
+  assert.match(unknown,/fill="rgb\(/);
   assert.equal(unknown.includes('<script>'),false);
 });
 
@@ -802,7 +802,9 @@ test('catalog schematics render non-well hardware without inventing plate conten
   assert.match(html,/Hardware schematic/);
   assert.match(html,/<ellipse /);
   assert.equal(/Well layout unspecified|deck-well/.test(html),false);
-  assert.equal(w.context._renderSlotInterior('plate',{visual}),html);
+  // Separate rendered instances need unique paint IDs; their geometry is identical.
+  const normalizePaintIds = value => value.replace(/deck-material-\d+-/g,'deck-material-instance-');
+  assert.equal(normalizePaintIds(w.context._renderSlotInterior('plate',{visual})),normalizePaintIds(html));
   w.context._applyChange('a','plate_api','hardware_api',{type:'plate',well_count:96,well_rows:8,well_columns:12});
   assert.equal(pos.visual,undefined);
   assert.match(w.context._renderSlotInterior(pos.type,pos),/96 wells/);
@@ -1199,7 +1201,28 @@ test('unknown well geometry is never replaced with a guessed photographic grid',
   assert.equal(slot.querySelectorAll('.deck-well').length,0);
 });
 
-test('inspector condenses item identity and contents into two lines', () => {
+test('single-row reservoirs fill their footprint with long channels and retain well addresses', () => {
+  const {context}=setup();
+  // Saved OT-2 and epMotion reservoirs have their own documented footprints.
+  for (const aspect_ratio of [1.4946,1.49462]) {
+    const svg=context._renderMiniPlate({well_count:12,well_rows:1,well_columns:12,aspect_ratio},'mini-well',true);
+    const height=12/aspect_ratio;
+    assert.ok(svg.includes(`viewBox="0 0 12 ${height}"`));
+    assert.ok(svg.includes(`height="${height-.16}"`));
+    assert.match(svg,/12 reservoir channels/);
+    assert.equal((svg.match(/data-well=/g)||[]).length,12);
+    assert.match(svg,/data-well="A1"/);
+    assert.match(svg,/data-well="A12"/);
+    assert.doesNotMatch(svg,/<circle/);
+  }
+  const unknown=context._renderMiniPlate({well_count:12,well_rows:1,well_columns:12},'mini-well',true);
+  assert.match(unknown,/viewBox="0 0 12 1"/);
+  const tips=context._renderMiniPlate({well_count:96,well_rows:8,well_columns:12,aspect_ratio:1.4946},'mini-tip');
+  assert.match(tips,/viewBox="0 0 12 8"/);
+  assert.equal((tips.match(/data-well=/g)||[]).length,96);
+});
+
+test('inspector shows a zoomed subpart with its identity and current contents', () => {
   const {context,state} = setup();
   const panel=element('section'); panel.replaceChildren=function(){this.children=[];};
   context.document.getElementById=id=>id==='deck-inspector'?element('aside'):id==='well-details'?panel:null;
@@ -1211,7 +1234,21 @@ test('inspector condenses item identity and contents into two lines', () => {
   assert.equal(lines.length,2);
   assert.equal(lines[0].textContent,'Well A1 · Sample plate · 1');
   assert.match(lines[1].textContent,/Liquid present · 4.2 µL · Buffer: 4.2 µL/);
-  assert.equal(panel.querySelectorAll('.well-detail-drawing').length,0);
+  assert.equal(panel.querySelectorAll('.well-detail-drawing').length,1);
+  assert.match(panel.querySelector('.inspector-subpart-preview').innerHTML,/Well with liquid/);
+  contents.get('1').set('A1', {occupied:false,volume_ul:0});
+  context._renderWellDetails(selectedState,contents);
+  assert.equal(panel.querySelectorAll('.inspector-subpart-preview').length,1);
+  assert.match(panel.querySelector('.inspector-subpart-preview').innerHTML,/Empty well/);
+  selectedState.positions[0].type='tiprack';
+  contents.get('1').set('A1', {occupied:true});
+  context._renderWellDetails(selectedState,contents);
+  assert.match(panel.querySelector('.inspector-subpart-preview').innerHTML,/Tip present/);
+  contents.get('1').set('A1', {occupied:false});
+  context._renderWellDetails(selectedState,contents);
+  assert.match(panel.querySelector('.inspector-subpart-preview').innerHTML,/Empty tip position/);
+  context._inspectDeckItem('1',selectedState.positions[0],element('div'));
+  assert.equal(panel.querySelectorAll('.inspector-subpart-preview').length,0);
 });
 
 test('empty deck positions open the chooser by click or keyboard with the inspector present', () => {

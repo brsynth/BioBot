@@ -145,6 +145,7 @@ Standard token rates, rather than estimating total workload or tool costs.
 - **General operations.** Structured protocols can describe instrument operations and their settings without requiring liquid transfers, wells or pipettes. Documented numeric operation constraints are checked locally; scientific behavior still requires device-specific validation.
 
 ### Interactive Deck Visualizer
+- **Shared photographic materials.** Plates, tip racks, tube racks, reservoirs, waste containers and documented hardware shapes use photographic material samples across existing and future devices. Catalog geometry defines physical shapes and well layouts; protocol state controls tip presence and liquid overlays. Generic materials do not imply an exact manufacturer photograph. Missing geometry remains unspecified. Asset provenance and the generation prompt are in `biobot/static/assets/labware/item-materials.md`.
 - **Split-screen deck layout** alongside the chat, showing the robot's worktable with all labware, pipettes, and modules.
 - **Platform-adaptive rendering.** The protocol determines whether the deck is shown as a grid, carriers on tracks, or source/destination plate maps.
 - **Reusable deck library.** A device's physical layout is generated once and stored in PostgreSQL. Protocol contents and steps are cached privately per user and file, so reopening a deck makes no model calls.

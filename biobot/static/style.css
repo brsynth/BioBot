@@ -1812,7 +1812,7 @@ button.copy-btn:hover {
   gap: 1px;
 }
 
-.deck-well {
+.deck-well:not(rect) {
   width: 100%;
   aspect-ratio: 1;
   border-radius: 50%;
