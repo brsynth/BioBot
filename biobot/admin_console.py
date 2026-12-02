@@ -242,9 +242,13 @@ def save_device(key, data, actor):
             if layout:
                 layout['platform'] = profile['name']
                 cursor.execute('UPDATE deck_templates SET layout = %s WHERE device_id = %s AND is_default', (Json(layout), profile['device_id']))
+            from documentation_index import prepared_devices
+            from device_catalog import lookup_key
+            documented = lookup_key(profile['name']) in {lookup_key(name) for name in prepared_devices()}
             cursor.execute("""INSERT INTO device_catalog_jobs (lookup_key, requested_name, device_id, device_name, profile, status)
                               VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT (lookup_key) DO UPDATE SET profile = EXCLUDED.profile, status = EXCLUDED.status, error = NULL, reset_layout = FALSE, updated_at = NOW()""",
-                           (key, profile['name'], profile['device_id'], profile['name'], Json(profile), 'ready' if layout else 'queued'))
+                           (key, profile['name'], profile['device_id'], profile['name'], Json(profile),
+                            'ready' if layout and documented else 'discovered' if layout else 'queued'))
             audit(cursor, actor, 'edit_device', key, list(data))
     finally:
         conn.close()
@@ -262,7 +266,7 @@ def update_device_database(actor, api_key):
                 cursor.execute('SELECT pg_try_advisory_xact_lock(hashtextextended(%s,0)) AS locked', (lock,))
                 if not cursor.fetchone()['locked']:
                     raise Busy('Device discovery is running. Wait for it to finish before starting an update.')
-            cursor.execute('SELECT lookup_key,profile FROM device_catalog_jobs WHERE canonical_key IS NULL ORDER BY lookup_key')
+            cursor.execute('SELECT lookup_key,status,profile FROM device_catalog_jobs WHERE canonical_key IS NULL ORDER BY lookup_key')
             devices = cursor.fetchall()
             keys = [row['lookup_key'] for row in devices]
             for key in keys:
@@ -272,7 +276,7 @@ def update_device_database(actor, api_key):
             cursor.execute("""UPDATE device_catalog_jobs SET refresh_profile=TRUE,error=NULL,updated_at=NOW(),
                 status=CASE WHEN status='ready' THEN status ELSE 'queued' END WHERE canonical_key IS NULL""")
             new_limit = max(0,int(os.environ.get('BIOBOT_CATALOG_INITIAL_LIMIT','50')))
-            target = sum(not row['profile'] or categories_for(row['profile'])[:1] == ['Liquid handling'] for row in devices) + new_limit if new_limit else 0
+            target = sum(row['status'] == 'ready' and categories_for(row['profile'] or {})[:1] == ['Liquid handling'] for row in devices) + new_limit if new_limit else 0
             cursor.execute("""UPDATE device_catalog_build SET status='pending',discovery_done=FALSE,
                 next_query='',rounds=0,target_count=%s,updated_at=NOW() WHERE id=1""",(target,))
             audit(cursor,actor,'update_device_database','catalog',['online_checks','new_instruments'])

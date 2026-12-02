@@ -87,7 +87,7 @@ class ApiBudgetTests(unittest.TestCase):
                  patch.object(docs,'fetch_documentation',side_effect=fetch), \
                  patch.object(docs,'load_and_chunk_docs',return_value=(['New manual passage'],['manual.txt'])), \
                  patch.object(docs,'get_text_embedding_with_retry',side_effect=lambda *args:setup_call([0.1,0.2])):
-                self.assertTrue(docs.preload_documentation('Maker Model7','test-only',check_updates=False).result(timeout=5))
+                self.assertTrue(self.real_docs_preload('Maker Model7','test-only',check_updates=False).result(timeout=5))
             self.assertEqual(provider.call_count,4)
             self.assertEqual(self.total(),0)
             with self.assertRaises(self.budget.BudgetError):

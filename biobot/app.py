@@ -38,6 +38,20 @@ def versioned_assets():
         return url_for('static', filename=filename, v=revision)
     return {'asset_url': asset_url}
 
+
+@app.context_processor
+def survey_header_context():
+    def survey_pending():
+        if not session.get('user'):
+            return False
+        conn = get_db_connection()
+        try:
+            return not fetchone_dict(conn, '''SELECT 1 FROM survey_submissions
+                WHERE user_id=%s AND survey_kind='student' ''', (session['user'],))
+        finally:
+            conn.close()
+    return {'survey_pending': survey_pending}
+
 @app.before_request
 def check_session_version():
     if not session.get("user") or request.endpoint == "static":
@@ -546,11 +560,40 @@ def admin_survey_results():
     if not _admin_or_403():
         return jsonify({"error": "Admins only"}), 403
     from survey_results import results
-    with open(SURVEY_PATH, encoding='utf-8') as file:
-        form = json.load(file)
+    kind = request.args.get('kind','student')
+    form = _survey_form(kind)
+    if form is None:
+        return jsonify({'error':'Survey not found'}), 404
     conn = get_db_connection()
     try:
-        response = jsonify(results(conn, form))
+        response = jsonify(results(conn, form, kind))
+        response.headers['Cache-Control'] = 'no-store'
+        return response
+    finally:
+        conn.close()
+
+
+@app.route('/admin/survey/<int:user_id>/run', methods=['GET'])
+def admin_survey_run(user_id):
+    if not _admin_or_403():
+        return jsonify({'error':'Admins only'}), 403
+    conn = get_db_connection()
+    try:
+        task_id = request.args.get('task')
+        if task_id:
+            try:
+                task_id = str(uuid.UUID(task_id))
+            except ValueError:
+                return jsonify({'error':'Attempt not found.'}), 404
+            row = fetchone_dict(conn, '''SELECT protocol,code,format,generated_at,chat_id
+                FROM survey_tasks WHERE user_id=%s AND id=%s AND protocol_hash IS NOT NULL''', (user_id,task_id))
+        else:
+            row = fetchone_dict(conn, '''SELECT protocol,code,format,generated_at,chat_id
+                FROM survey_submissions WHERE user_id=%s AND survey_kind='student' AND protocol_hash IS NOT NULL''',(user_id,))
+        if not row:
+            return jsonify({'error':'No linked device script.'}), 404
+        response = jsonify({'protocol':decrypt_message(row['protocol']),'code':decrypt_message(row['code']),
+            'format':row['format'],'generated_at':row['generated_at'].isoformat(),'chat_id':row['chat_id']})
         response.headers['Cache-Control'] = 'no-store'
         return response
     finally:
@@ -798,57 +841,152 @@ def index():
 
 
 SURVEY_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "survey.json")
+TASK_SURVEY_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "survey_task.json")
+
+
+def _survey_form(kind):
+    from surveys import KINDS
+    if kind not in KINDS:
+        return None
+    with open(TASK_SURVEY_PATH if kind == 'student' else SURVEY_PATH, encoding='utf-8') as file:
+        return json.load(file)
+
+
+def _survey_runs(conn, user_id, assigned_at):
+    if not fetchone_dict(conn,"SELECT to_regclass('protocol_exports') AS relation")['relation']:
+        return {}
+    rows = fetchall_dict(conn, '''SELECT e.protocol_hash,e.finished,e.format,c.name AS chat_name
+        FROM protocol_exports e LEFT JOIN chat_names c ON c.chat_id=e.chat_id AND c.user_id=e.user_id
+        WHERE e.user_id=%s AND e.finished >= %s ORDER BY e.finished DESC''',(user_id,assigned_at))
+    return {row['protocol_hash']: f"{decrypt_message(row['chat_name']) or 'Device script'} · {row['finished'].isoformat(timespec='seconds')} · {row['format'] or 'text'}"
+            for row in rows}
 
 
 @app.route("/survey", methods=["GET", "POST"])
-def survey():
-    """Survey page beside BioBot: pages of questions from survey.json, answers saved per user.
-    A page opens only once every earlier page is complete."""
+@app.route("/survey/<kind>", methods=["GET", "POST"])
+def survey(kind='student'):
+    """One task-based questionnaire for every authenticated user."""
+    from surveys import incomplete, page_answers, GENERATED
+    from survey_tasks import lock_user, assign, submit, TaskUnavailable
+    if kind not in ('student','regular'):
+        return 'Survey not found', 404
     user_id = session.get("user")
     if not user_id:
-        return redirect("/login?next=/survey")
-    with open(SURVEY_PATH, encoding="utf-8") as f:
-        form = json.load(f)
+        return redirect(url_for('login',next=request.full_path.rstrip('?')))
+    if request.path != '/survey':
+        return redirect('/survey' + ('?' + request.query_string.decode() if request.query_string else ''), code=307)
+    form = _survey_form('student')
+    kind = 'student'  # Keep the existing task-survey storage key for backwards compatibility.
+    base = '/survey'
+    session.setdefault('survey_csrf', secrets.token_urlsafe(32))
     pages = form["pages"]
-    hidden = lambda q, answers: any(answers.get(k) == v for k, v in q.get("unless", {}).items())
-    incomplete = lambda p, answers: any(not answers.get(q["id"]) and not q.get("optional") and not hidden(q, answers)
-                                        for q in pages[p - 1]["questions"])
     conn = get_db_connection()
     try:
-        rows = fetchall_dict(conn, "SELECT question_id, answer FROM survey_responses WHERE user_id = %s", (user_id,))
+        lock_user(conn, user_id)
+        try:
+            task = assign(conn, user_id)
+        except TaskUnavailable as error:
+            return str(error), 503
+        if request.method == 'POST' and (request.form.get('task_id') != str(task['id']) or
+                not secrets.compare_digest(request.form.get('csrf_token',''), session['survey_csrf'])):
+            conn.commit()
+            flash('This survey attempt changed. Please continue with your current assigned task.', 'error')
+            return redirect(base)
+        runs = _survey_runs(conn,user_id,task['assigned_at'])
+        rows = fetchall_dict(conn, "SELECT question_id, answer FROM survey_responses WHERE user_id=%s AND survey_kind=%s", (user_id,kind))
         answers = {r["question_id"]: r["answer"] or "" for r in rows}
-        reachable = next((p for p in range(1, len(pages) + 1) if incomplete(p, answers)), len(pages) + 1)
+        reachable = next((p for p in range(1, len(pages) + 1) if incomplete(pages[p-1], answers)), len(pages) + 1)
         if request.args.get("done"):
             if reachable <= len(pages):
-                return redirect(f"/survey?page={reachable}")
-            return render_template("survey.html", form=form, done=True)
+                return redirect(f"{base}?page={reachable}")
+            if not task['submitted_at']:
+                conn.commit()
+                return redirect(f"{base}?page={len(pages)}")
+            conn.commit()
+            return render_template("survey.html", form=form, task=task, done=True)
         page = min(max(request.args.get("page", 1, type=int), 1), len(pages))
         if page > reachable:
-            return redirect(f"/survey?page={reachable}")
+            return redirect(f"{base}?page={reachable}")
         if request.method == "POST":
             sent = {q["id"]: "; ".join(request.form.getlist(q["id"])).strip() for q in pages[page - 1]["questions"]}
-            updated_answers = dict(answers)
+            values, errors = page_answers(pages[page-1],sent,answers,runs)
+            updated_answers = {**answers,**values}
             for q in pages[page - 1]["questions"]:
-                answer = "" if hidden(q, sent) else sent[q["id"]]
-                updated_answers[q['id']] = answer
-                execute(conn, """INSERT INTO survey_responses (user_id, question_id, answer) VALUES (%s, %s, %s)
-                                 ON CONFLICT (user_id, question_id) DO UPDATE SET answer = EXCLUDED.answer, updated_at = NOW()""",
-                        (user_id, q["id"], answer))
+                execute(conn, """INSERT INTO survey_responses (user_id, survey_kind, question_id, answer) VALUES (%s, %s, %s, %s)
+                                 ON CONFLICT (user_id, survey_kind, question_id) DO UPDATE SET answer = EXCLUDED.answer, updated_at = NOW()""",
+                        (user_id, kind, q["id"], values[q['id']]))
             if page == len(pages) and request.form.get('go') != 'back' and not any(
-                    incomplete(p, updated_answers) for p in range(1, len(pages) + 1)):
-                from survey_results import record
-                record(conn, user_id, 'survey_submitted_at')
+                    incomplete(p, updated_answers) for p in pages) and not errors:
+                from survey_results import record_submission
+                run = None
+                if updated_answers.get('attempt_outcome') == GENERATED:
+                    run = fetchone_dict(conn,'''SELECT * FROM protocol_exports
+                        WHERE user_id=%s AND protocol_hash=%s AND finished >= %s''',
+                        (user_id,updated_answers.get('protocol_run'),task['assigned_at']))
+                    if not run:
+                        conn.commit()
+                        flash('Select a device script generated in your own account after this task was assigned, or report an unsuccessful attempt.','error')
+                        return redirect(f'{base}?page=1')
+                record_submission(conn, user_id, kind, run)
+                submit(conn, task, updated_answers, run)
             conn.commit()
             if request.form.get("go") == "back":
-                return redirect(f"/survey?page={page - 1}")
-            if incomplete(page, {**answers, **sent}):
-                flash("Please answer every question before going on.", "error")
-                return redirect(f"/survey?page={page}")
-            return redirect(f"/survey?page={page + 1}" if page < len(pages) else "/survey?done=1")
+                return redirect(f"{base}?page={max(1,page - 1)}")
+            if incomplete(pages[page-1], updated_answers) or errors:
+                flash('Please answer every required question using the available choices. Select a script from your own account when applicable.', 'error')
+                return redirect(f"{base}?page={page}")
+            return redirect(f"{base}?page={page + 1}" if page < len(pages) else f"{base}?done=1")
+        conn.commit()
     finally:
         conn.close()
     return render_template("survey.html", form=form, current=pages[page - 1], page=page, n_pages=len(pages),
-                           first=sum(len(p["questions"]) for p in pages[:page - 1]), answers=answers)
+                           first=sum(len(p["questions"]) for p in pages[:page - 1]), answers=answers,
+                           task=task, run_choices=runs)
+
+
+@app.route('/survey/new', methods=['POST'])
+def new_survey_task():
+    from survey_tasks import lock_user, current, assign, TaskUnavailable
+    user_id = session.get('user')
+    if not user_id:
+        return redirect(url_for('login', next='/survey'))
+    if not session.get('survey_csrf') or not secrets.compare_digest(
+            request.form.get('csrf_token',''), session['survey_csrf']):
+        return 'Please reload the survey before starting another task.', 403
+    conn = get_db_connection()
+    try:
+        lock_user(conn, user_id)
+        task = current(conn, user_id)
+        if not task or not task['submitted_at'] or request.form.get('task_id') != str(task['id']):
+            return redirect('/survey')
+        execute(conn, 'UPDATE survey_tasks SET active=FALSE WHERE id=%s', (str(task['id']),))
+        execute(conn, "DELETE FROM survey_responses WHERE user_id=%s AND survey_kind='student'", (user_id,))
+        execute(conn, "DELETE FROM survey_submissions WHERE user_id=%s AND survey_kind='student'", (user_id,))
+        try:
+            assign(conn, user_id)
+        except TaskUnavailable as error:
+            conn.rollback()
+            return str(error), 503
+        conn.commit()
+    finally:
+        conn.close()
+    return redirect('/survey')
+
+
+@app.route('/survey/runs', methods=['GET'])
+def survey_runs():
+    from survey_tasks import current
+    if not session.get('user'):
+        return jsonify({'error':'Sign in to view your generated scripts.'}), 403
+    conn = get_db_connection()
+    try:
+        task = current(conn, session['user'])
+        response = jsonify({'task_id':str(task['id']) if task else None,
+            'runs':_survey_runs(conn,session['user'],task['assigned_at']) if task else {}})
+        response.headers['Cache-Control'] = 'no-store'
+        return response
+    finally:
+        conn.close()
 
 
 @app.route("/chat", methods=["POST"])
@@ -1922,13 +2060,17 @@ def available_equipment():
     from admin_console import devices, _local_profile
     from equipment_categories import categories_for
     from handlers import load_handlers_config
+    from documentation_index import prepared_devices
+    from device_catalog import lookup_key
+    documented = {lookup_key(name) for name in prepared_devices()}
     profiles, rows = load_handlers_config(), []
     for row in devices():
         if row.get('clarification'):
             rows.append({'key': row['key'], 'name': row['device_name'], 'status': 'local', 'kind': 'family',
                          'members': [{'kind': 'model', 'name': name} for name in row['clarification']['options']]})
             continue
-        if not row['device_id'] or (row['status'] != 'ready' and not row.get('has_layout')):
+        if (not row['device_id'] or (row['status'] != 'ready' and not row.get('has_layout'))
+                or lookup_key(row['device_name']) not in documented):
             continue
         # A failed refresh does not erase a saved shared workspace or its last known metadata.
         previous = _local_profile(row['device_id'], profiles) if row.get('has_layout') else {}
@@ -2001,8 +2143,6 @@ def validate_device():
         if result['status'] in {'queued', 'building'} and not result.get('incomplete'):
             result['chat_id'] = _track_device_preparation(user_id, result)
         if result["status"] == "ready":
-            from documentation_index import preload_documentation
-            preload_documentation(result["name"], api_key, check_updates=False)
             session["validated_device"] = {"name": result["name"], "device_id": result["device_id"]}
         return jsonify(result), 200 if result["status"] == "ready" else 202
 

@@ -24,6 +24,8 @@
 .left-panels {display:flex; flex:1; min-height:0}
 .container:has(> .deck-panel:not(.hidden)) > .app-left {flex:0 0 calc(var(--sidebar-width) + clamp(300px,26vw,360px)); border-right:1px solid var(--border)}
 .app-banner {height:var(--banner-height); flex-shrink:0; display:flex; align-items:center; gap:12px; padding:12px 24px; background:var(--bg-primary); border-bottom:1px solid var(--border); position:relative; z-index:1400}
+.header-survey-link {flex:none;padding:8px 4px;color:var(--accent);font-size:13px;font-weight:500;text-decoration:underline;text-underline-offset:3px}
+.header-survey-link:focus-visible {outline:2px solid currentColor;outline-offset:3px}
 .app-banner .version-tag {display:inline !important; margin:0; font-size:11px; color:var(--text-muted)}
 .banner-actions {margin-left:auto; display:flex; align-items:center; gap:12px}
 .app-banner #sidebar-toggle {display:inline-flex; flex-shrink:0}

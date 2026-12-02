@@ -2,6 +2,7 @@
 from api_budget import shared_setup
 from background_jobs import BackgroundExecutor
 import fcntl
+from functools import lru_cache
 import logging
 import math
 import os
@@ -33,6 +34,38 @@ def _pdf_recovered_since_index(docs_path, store_path):
         return (docs_path / ".pdf-recovered").stat().st_mtime_ns > store_path.stat().st_mtime_ns
     except FileNotFoundError:
         return False
+
+
+@lru_cache(maxsize=64)
+def _usable_store(path, modified, size):
+    try:
+        with Path(path).open('rb') as file:
+            store = pickle.load(file)
+        chunks = store['chunks']
+        embeddings = np.asarray(store['embeddings'], dtype='float32')
+        return (store.get('text_version') == TEXT_VERSION and bool(chunks)
+                and len(store['chunk_sources']) == len(chunks)
+                and all(isinstance(chunk, str) and chunk.strip() for chunk in chunks)
+                and embeddings.ndim == 2 and embeddings.shape[0] == len(chunks)
+                and embeddings.shape[1] > 0 and bool(np.isfinite(embeddings).all()))
+    except (OSError, EOFError, pickle.UnpicklingError, ValueError, TypeError, KeyError, AttributeError):
+        return False
+
+
+def prepared_devices():
+    """Locally usable indexes only; assignment never triggers online searches or embedding jobs."""
+    from handlers import load_handlers_config
+    devices = set()
+    for profile in load_handlers_config().values():
+        try:
+            docs = SCRIPT_DIR / profile['docs_path']
+            store = docs / profile['store_path']
+            stat = store.stat()
+            if not _pdf_recovered_since_index(docs, store) and _usable_store(str(store), stat.st_mtime_ns, stat.st_size):
+                devices.add(profile['name'])
+        except (OSError, KeyError, TypeError):
+            continue
+    return devices
 
 
 def get_text_embedding_with_retry(text, api_key=None, retries=5, delay=2):

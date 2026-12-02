@@ -30,6 +30,7 @@
         </button>
           </div>
         </details>
+        {% if survey_pending() %}<a id="header-survey-link" class="header-survey-link" href="/survey">Survey</a>{% endif %}
         {% if not admin_view %}
         <button id="sidebar-toggle" class="landing-history-toggle" type="button" aria-label="History and saved protocols" title="History and saved protocols" aria-expanded="false" aria-controls="sidebar">
           <span id="history-unread-count" class="history-unread-count" aria-hidden="true" hidden></span>

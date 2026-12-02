@@ -30,6 +30,15 @@ class CatalogAdminTests(unittest.TestCase):
         self.config, self.catalog, self.admin, self.library, self.server = config, device_catalog, admin_console, deck_library, app
         self.connect = config.get_db_connection
         import handlers, device_series
+        from concurrent.futures import Future
+        import documentation_index
+        self.real_docs_preload=documentation_index.preload_documentation
+        docs_ready=Future(); docs_ready.set_result(True)
+        self.docs_prepared=patch('documentation_index.prepared_devices',return_value={PROFILE['name']}).start()
+        def prepare_docs(name,*args,**kwargs):
+            self.docs_prepared.return_value.add(name)
+            return docs_ready
+        self.docs_preload=patch('documentation_index.preload_documentation',side_effect=prepare_docs).start()
         runtime = tempfile.TemporaryDirectory()
         self.addCleanup(runtime.cleanup)
         self.runtime = Path(runtime.name)
@@ -146,6 +155,80 @@ class CatalogAdminTests(unittest.TestCase):
         self.assertIn('job='+key,output)
         self.assertIn('elapsed=',output)
         self.assertNotIn('test-key',output)
+
+    def test_device_waits_for_documentation_before_ready_and_fetch_failure_is_not_ready(self):
+        from concurrent.futures import Future
+        pending=Future()
+        key=self.queue()
+        self.docs_preload.side_effect=None
+        self.docs_preload.return_value=pending
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            work=pool.submit(self.catalog._integrate,key,'test-key')
+            import time
+            limit=time.monotonic()+3
+            while not self.docs_preload.called and time.monotonic()<limit:
+                time.sleep(.01)
+            try:
+                self.assertTrue(self.docs_preload.called)
+                self.assertEqual(self.catalog.job_status(key)['status'],'building')
+                pending.set_exception(ValueError('No usable device documentation was downloaded. Please retry.'))
+            finally:
+                if not pending.done(): pending.set_result(True)
+            work.result(timeout=3)
+        self.assertEqual(self.catalog.job_status(key)['status'],'failed')
+        self.assertIn('No usable device documentation',self.catalog.job_status(key)['error'])
+
+    def test_legacy_catalog_entry_without_index_is_identified_but_not_ready(self):
+        key=self.ready()
+        self.docs_prepared.return_value=set()
+        with self.connection() as conn, conn.cursor(cursor_factory=self.catalog.RealDictCursor) as cursor:
+            self.assertEqual(self.catalog.reconcile_documentation_readiness(cursor),1)
+        self.assertEqual(self.catalog.job_status(key)['status'],'discovered')
+        with patch.object(self.catalog,'resume_device') as resume:
+            result=self.catalog.request_device(PROFILE['name'],'test-key')
+        self.assertEqual(result['status'],'queued')
+        resume.assert_called_once()
+
+    def test_candidate_without_documentation_is_not_selectable_and_update_rechecks_it(self):
+        from concurrent.futures import Future
+        failed=Future();failed.set_exception(ValueError('Documentation unavailable'))
+        self.docs_prepared.return_value=set()
+        self.docs_preload.side_effect=None;self.docs_preload.return_value=failed
+        key=self.queue();self.catalog._integrate(key,'test-key')
+        self.assertEqual(self.catalog.job_status(key)['status'],'failed')
+        self.assertEqual(self.client.get('/devices/equipment').json,[])
+        with self.connection() as conn,conn.cursor() as cursor:
+            cursor.execute("UPDATE device_catalog_build SET status='complete',discovery_done=TRUE")
+        before=self.docs_preload.call_count
+        with patch.object(self.catalog,'_submit') as submit:
+            self.start_catalog('test-key')
+        submit.assert_not_called()
+        self.assertEqual(self.docs_preload.call_count,before)
+        complete=Future();complete.set_result(True)
+        def recover(name,*args,**kwargs):
+            self.docs_prepared.return_value.add(name)
+            return complete
+        self.docs_preload.side_effect=recover
+        with patch.object(self.catalog,'start_catalog'):
+            self.admin.update_device_database(1,'test-key')
+        self.assertEqual(self.catalog.job_status(key)['status'],'queued')
+        with patch.object(self.catalog,'OpenAI'),patch.object(self.catalog,'_answer',return_value={'devices':[]}):
+            self.catalog._bootstrap('test-key')
+        self.assertEqual(self.catalog.job_status(key)['status'],'ready')
+        self.assertEqual(len(self.client.get('/devices/equipment').json),1)
+
+    def test_rejected_candidates_do_not_fill_the_ready_catalog_target(self):
+        profile=copy.deepcopy(PROFILE);profile['features']=['Single-channel pipetting'];profile['categories']=['Liquid handling']
+        self.profile.return_value=profile
+        with self.connection() as conn,conn.cursor() as cursor:
+            cursor.execute("INSERT INTO device_catalog_jobs(lookup_key,requested_name,status,profile) VALUES('rejected','Rejected candidate','failed',%s)",
+                           (json.dumps({'categories':['Liquid handling']}),))
+        with patch.dict(os.environ,{'BIOBOT_CATALOG_INITIAL_LIMIT':'1'}),patch.object(self.catalog,'OpenAI'), \
+             patch.object(self.catalog,'_answer',return_value={'devices':[{'name':PROFILE['name'],'source':'https://manufacturer.example/manual'}]}) as search:
+            self.catalog._bootstrap('test-key')
+        search.assert_called_once()
+        self.assertEqual(self.catalog.catalog_status()['counts']['ready'],1)
+        self.assertEqual(self.catalog.job_status('rejected')['status'],'failed')
 
     def test_fresh_device_accepts_explicit_mount_identifiers_in_objects(self):
         self.geometry.return_value['mounts']=[{'id':'attachment_1','description':'Documented interface'}]
@@ -344,7 +427,7 @@ class CatalogAdminTests(unittest.TestCase):
             self.catalog._bootstrap('test-key')
             self.assertEqual(discover.call_count, 2)
 
-    def test_saved_device_validation_does_not_wait_for_documentation(self):
+    def test_saved_device_validation_reuses_prepared_documentation_without_another_preload(self):
         from concurrent.futures import Future
         key = self.queue()
         self.catalog._integrate(key, 'test-key')
@@ -354,7 +437,7 @@ class CatalogAdminTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.get_json())
         self.assertEqual(response.get_json()['device_id'], PROFILE['device_id'])
         self.assertFalse(future.done())
-        preload.assert_called_once()
+        preload.assert_not_called()
 
     def test_device_api_returns_pending_then_same_completed_model(self):
         with patch.object(self.server, 'dispatch_device', return_value={'name':PROFILE['name'],'device_id':PROFILE['device_id']}), patch.object(self.catalog, 'resume_device'):

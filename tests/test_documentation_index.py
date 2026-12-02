@@ -39,6 +39,19 @@ class DocumentationIndexTests(unittest.TestCase):
     def load(self):
         return documentation.load_or_build_index("robot_xyz", self.config, api_key="test-key")
 
+    def test_assignment_readiness_requires_a_current_complete_usable_index(self):
+        path=self.root / self.config['docs_path'] / self.config['store_path']
+        with patch('handlers.load_handlers_config',return_value={'robot':self.config}):
+            self.assertEqual(documentation.prepared_devices(),set())  # A downloaded manual alone is insufficient.
+            self.load()
+            self.assertEqual(documentation.prepared_devices(),{'Robot XYZ'})
+            for content in (b'partial pickle',pickle.dumps({'text_version':'old','chunks':['old']}),
+                            pickle.dumps({'text_version':documentation.TEXT_VERSION,'chunks':['passage'],
+                                          'chunk_sources':['manual'],'embeddings':[[float('nan'),1.]]})):
+                path.write_bytes(content)
+                self.assertEqual(documentation.prepared_devices(),set())
+        self.patches['fetch_documentation'].assert_not_called()
+
     def test_an_existing_store_loads_without_fetching_or_embedding_again(self):
         first = self.load()
         output = io.StringIO()

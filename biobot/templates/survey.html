@@ -22,6 +22,10 @@
     .survey-nav .auth-btn { width: auto; text-decoration: none; padding: .45rem 1.1rem; }
     .survey-nav .auth-btn:disabled { opacity: .4; cursor: not-allowed; }
     .survey-q .hint { font-size: .85em; opacity: .7; }
+    .survey-task {border:1px solid currentColor;border-radius:12px;padding:1rem;margin:1rem 0;text-align:left}
+    .survey-task h3 {margin-top:0}
+    .survey-task .hint {font-size:.85em;opacity:.75;overflow-wrap:anywhere}
+    .survey-q select {width:100%;padding:.6rem;font:inherit;box-sizing:border-box}
   </style>
 </head>
 <body class="auth-login survey-page">
@@ -30,21 +34,30 @@
     <div class="auth-container">
       {% if done %}
       <p>Thank you, your answers are saved. You can change them at any time.</p>
-      <div class="survey-nav"><a href="/" class="auth-btn">Back to BioBot</a></div>
+      <div class="survey-task"><h3>Your completed task</h3><p>{{ task.task_text }}</p><p class="hint">Task {{ task.id }} · Assigned {{ task.assigned_at.isoformat(timespec='seconds') }}</p></div>
+      <div class="survey-nav"><a href="/" class="auth-btn">Back to BioBot</a><a href="/survey" class="auth-btn">Review answers</a></div>
+      <form method="POST" action="/survey/new"><input type="hidden" name="csrf_token" value="{{ session.survey_csrf }}"><input type="hidden" name="task_id" value="{{ task.id }}"><p>Want to try again? A new task starts a fresh survey; your completed attempt stays in the results.</p><button class="auth-btn" type="submit">Start a new task</button></form>
       {% else %}
       <h2>{{ form.title }}</h2>
       {% if form.intro and page == 1 %}<p>{{ form.intro }}</p>{% endif %}
+      <section class="survey-task" aria-labelledby="assigned-task-title"><h3 id="assigned-task-title">Your assigned task</h3><p>{{ task.task_text }}</p><p class="hint">Task {{ task.id }} · Assigned {{ task.assigned_at.isoformat(timespec='seconds') }}. This task stays the same when you return.</p><a href="/" target="_blank" rel="noopener" class="auth-btn">Open BioBot to do this task</a><p class="hint">Return here after your attempt. Only scripts generated after this task was assigned can be selected.</p></section>
       <p class="survey-progress">Page {{ page }} of {{ n_pages }} — {{ current.title }}</p>
       {% with messages = get_flashed_messages(with_categories=true) %}
         {% if messages %}<div class="flash-messages">{% for category, message in messages %}<p class="flash {{ category }}">{{ message }}</p>{% endfor %}</div>{% endif %}
       {% endwith %}
       <form method="POST">
+        <input type="hidden" name="csrf_token" value="{{ session.survey_csrf }}">
+        <input type="hidden" name="task_id" value="{{ task.id }}">
         {% for q in current.questions %}
         {% set a = answers.get(q.id, "") %}
         <fieldset class="survey-q" data-id="{{ q.id }}"{% if not q.optional %} data-required{% endif %}{% if q.unless %} data-unless='{{ q.unless|tojson }}'{% endif %}>
           <legend>{{ first + loop.index }}. {{ q.text }}{% if q.optional %} <span class="hint">(optional)</span>{% endif %}</legend>
           {% if q.type == "text" %}
             <textarea name="{{ q.id }}">{{ a }}</textarea>
+          {% elif q.type == "protocol_run" %}
+            <select name="{{ q.id }}" aria-label="{{ q.text }}"><option value="">Choose your generated script</option>{% for identifier, label in run_choices.items() %}<option value="{{ identifier }}" {{ 'selected' if a == identifier }}>{{ label }}</option>{% endfor %}</select>
+            <button type="button" id="refresh-survey-runs">Refresh generated scripts</button><p id="survey-runs-status" role="status" class="hint"></p>
+            <p class="hint">Only scripts generated with your own account after this task was assigned appear here. {% if not run_choices %}No scripts are available for this task yet. Use Generate code in BioBot before completing this path, or select the unsuccessful-attempt option above.{% endif %}</p>
           {% elif q.type == "scale" %}
             <div class="opts">
               {% if q.labels %}<span class="hint">{{ q.labels[0] }}</span>{% endif %}
@@ -71,7 +84,13 @@
   <script>
     // Hide questions whose "unless" answer is picked; Next stays disabled until every shown required question is answered.
     const form = document.querySelector("form");
-    const value = id => [...form.querySelectorAll(`[name="${id}"]`)].filter(i => i.type === "textarea" || i.checked || i.tagName === "TEXTAREA").map(i => i.value.trim()).filter(Boolean).join("; ");
+    if (form && form.querySelector('button[value="next"]')) {
+    const savedAnswers = {{ answers|default({})|tojson }};
+    const value = id => {
+      const inputs = [...form.querySelectorAll(`[name="${id}"]`)];
+      if (!inputs.length) return savedAnswers[id] || "";
+      return inputs.filter(i => !["radio","checkbox"].includes(i.type) || i.checked).map(i => i.value.trim()).filter(Boolean).join("; ");
+    };
     const sets = [...form.querySelectorAll(".survey-q")];
     const next = form.querySelector('button[value="next"]');
     const refresh = () => {
@@ -79,7 +98,29 @@
       next.disabled = sets.some(f => !f.hidden && "required" in f.dataset && !value(f.dataset.id));
     };
     form.addEventListener("input", refresh);
+    form.addEventListener("change", refresh);
+    const scripts = form.querySelector('select[name="protocol_run"]');
+    if (scripts) {
+      const loadRuns = async () => {
+        const status = document.getElementById('survey-runs-status');
+        try {
+          const response = await fetch('/survey/runs', {cache:'no-store'});
+          if (!response.ok) throw new Error('Unable to refresh scripts. Please sign in or try again.');
+          const data = await response.json();
+          if (data.task_id !== form.elements.task_id.value) throw new Error('Your assigned task changed. Reload this page to continue.');
+          const selected = scripts.value;
+          scripts.replaceChildren(new Option('Choose your generated script',''));
+          for (const [id,label] of Object.entries(data.runs)) scripts.append(new Option(label,id,false,id === selected));
+          status.textContent = Object.keys(data.runs).length ? 'Generated scripts updated.' : 'No scripts generated for this task yet.';
+          refresh();
+        } catch (error) {status.textContent = error.message;}
+      };
+      document.getElementById('refresh-survey-runs').addEventListener('click',loadRuns);
+      document.addEventListener('visibilitychange',() => {if (!document.hidden) loadRuns();});
+      window.addEventListener('focus',loadRuns);
+    }
     refresh();
+    }
   </script>
 </body>
 </html>

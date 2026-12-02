@@ -57,4 +57,5 @@
 .admin-survey-table dt {font-weight:600;margin-top:12px}
 .admin-survey-table dd {margin:4px 0 12px;white-space:pre-wrap}
 .admin-survey-table time {display:block;min-width:130px}
+.admin-survey-code {max-width:340px;max-height:300px;overflow:auto;white-space:pre;font-size:11px;padding:12px;background:var(--bg-secondary)}
 @media(max-width:640px) {.admin-nav {flex-wrap:wrap}}

@@ -232,7 +232,7 @@
       const pending = (counts.queued || 0) + (counts.building || 0);
       status.textContent = pending || ["discovering", "building"].includes(catalog.status)
         ? `Building local device database · ${ready} ready${pending ? ` · ${pending} being prepared` : ""}. You can request a device now.`
-        : catalog.status === "complete" ? `Local device database · ${ready} ready. Other devices are discovered on request.`
+        : catalog.status === "complete" ? `Local device database · ${ready} ready${counts.discovered ? ` · ${counts.discovered} identified, awaiting documentation` : ''}. Other devices are discovered on request.`
         : catalog.status === "failed" ? `Device database build interrupted · ${ready} ready. You can still request a device.`
         : "The local device database will start building when an API key is available.";
       if (catalog.status !== "complete" || pending) setTimeout(refreshCatalogStatus, 3000);

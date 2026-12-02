@@ -11,7 +11,7 @@
 </head>
 <body class="auth-login">
   <main class="login-page maintenance-page" id="maintenance-page">
-    <header class="login-brand">{{ liquid_handler() }}<h1>BioBot</h1><small>v{{ version }}</small></header>
+    <header class="login-brand">{{ liquid_handler() }}<h1>BioBot</h1><small>v{{ version }}</small>{% if survey_pending() %}<a href="/survey">Survey</a>{% endif %}</header>
     <h2>Preparing BioBot</h2>
     <p>Discovering programmable liquid handlers and preparing their workspaces.</p>
     <p id="maintenance-progress" role="status" aria-live="polite">{{ catalog.counts.get('ready', 0) }} devices ready</p>

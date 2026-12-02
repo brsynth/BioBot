@@ -12,6 +12,32 @@ except ImportError as error:
 
 
 class DocumentationReuseTests(unittest.TestCase):
+    def test_verification_uses_download_headers_and_closes_successful_head(self):
+        response=Mock(status_code=200)
+        with patch.object(docs.requests,'head',return_value=response) as head,patch.object(docs.requests,'get') as get:
+            self.assertTrue(docs.verify_url('https://manufacturer.example/manual.pdf'))
+        self.assertEqual(head.call_args.kwargs['headers'],docs.REQUEST_HEADERS)
+        response.close.assert_called_once()
+        get.assert_not_called()
+
+    def test_head_rejection_falls_back_to_streamed_get_without_reading_pdf(self):
+        for status in (403,405,501):
+            head=Mock(status_code=status)
+            get=Mock(status_code=200)
+            with patch.object(docs.requests,'head',return_value=head),patch.object(docs.requests,'get',return_value=get) as fetch:
+                self.assertTrue(docs.verify_url('https://manufacturer.example/manual.pdf'))
+            self.assertTrue(fetch.call_args.kwargs['stream'])
+            self.assertEqual(fetch.call_args.kwargs['headers'],docs.REQUEST_HEADERS)
+            head.close.assert_called_once();get.close.assert_called_once()
+            get.iter_content.assert_not_called()
+
+    def test_head_failure_retries_get_but_real_download_failures_remain_unavailable(self):
+        for outcome in (Mock(status_code=404),docs.requests.Timeout('timed out')):
+            with patch.object(docs.requests,'head',side_effect=docs.requests.Timeout('HEAD timed out')), \
+                 patch.object(docs.requests,'get',side_effect=outcome if isinstance(outcome,Exception) else None,
+                              return_value=outcome):
+                self.assertFalse(docs.verify_url('https://manufacturer.example/manual.pdf'))
+
     def test_github_html_is_not_mistaken_for_markdown(self):
         body='Transfer 20 μL at 37 °C. ' * 20
         response=Mock(headers={'Content-Type':'text/html; charset=utf-8'},

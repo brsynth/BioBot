@@ -33,6 +33,11 @@ MAX_PAGES_PER_SOURCE = 30
 MAX_TOTAL_PAGES = 80
 REQUEST_TIMEOUT = 15
 CRAWL_DELAY = 0.5  # seconds between requests
+REQUEST_HEADERS = {
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+    'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+    'Accept-Language': 'en-US,en;q=0.5',
+}
 
 
 def get_openai_client(api_key):
@@ -129,12 +134,7 @@ def fetch_page_content(url, timeout=REQUEST_TIMEOUT):
     Returns (text_content, linked_urls, content_type) or (None, [], "error") on failure.
     """
     try:
-        headers = {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-            "Accept-Language": "en-US,en;q=0.5",
-        }
-        resp = requests.get(url, headers=headers, timeout=timeout, allow_redirects=True)
+        resp = requests.get(url, headers=REQUEST_HEADERS, timeout=timeout, allow_redirects=True)
         resp.raise_for_status()
 
         content_type = resp.headers.get("Content-Type", "")
@@ -519,12 +519,24 @@ def migrate_to_shared(docs_path):
 
 
 def verify_url(url, timeout=10):
-    """Quick HEAD request to check if a URL is accessible before crawling."""
+    """Use download headers; a rejected HEAD does not mean GET is unavailable."""
     try:
-        headers = {"User-Agent": "BioBot-DocFetcher/1.0"}
-        resp = requests.head(url, headers=headers, timeout=timeout, allow_redirects=True)
-        return resp.status_code < 400
-    except Exception:
+        response = requests.head(url, headers=REQUEST_HEADERS, timeout=timeout, allow_redirects=True)
+        try:
+            if 200 <= response.status_code < 300:
+                return True
+        finally:
+            response.close()
+    except requests.RequestException:
+        pass
+    try:
+        # Stream only the response headers here, not the entire PDF twice.
+        response = requests.get(url, headers=REQUEST_HEADERS, timeout=timeout, allow_redirects=True, stream=True)
+        try:
+            return 200 <= response.status_code < 300
+        finally:
+            response.close()
+    except requests.RequestException:
         return False
 
 
@@ -692,7 +704,7 @@ def _fingerprint(page):
 def _validators(url):
     """The server's cheap change markers for a resource (ETag, Last-Modified), without downloading it."""
     try:
-        resp = requests.head(url, timeout=REQUEST_TIMEOUT, allow_redirects=True, headers={"User-Agent": "Mozilla/5.0"})
+        resp = requests.head(url, timeout=REQUEST_TIMEOUT, allow_redirects=True, headers=REQUEST_HEADERS)
         return {"etag": resp.headers.get("ETag"), "last_modified": resp.headers.get("Last-Modified")} if resp.ok else {}
     except requests.RequestException:
         return {}
