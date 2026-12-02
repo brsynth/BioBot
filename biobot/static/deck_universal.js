@@ -3131,6 +3131,23 @@ window.getWorkspaceProtocol = () => ({code: _currentCode, pending: !!_deckAbort 
   layout: _currentState ? JSON.parse(JSON.stringify(_currentState)) : null,
   edited: _pendingChanges.length > 0 && !_applyingChanges && !_libraryEditing && !_deckAbort,  // unapplied edits only
   invalid: !!document.getElementById("protocol-parameter-fields")?.querySelector("input:invalid")});
+// Keep a chat's editable deck independently of generated messages and device defaults.
+window.snapshotDeckWorkspace = () => _currentState && !_deckAbort ? JSON.parse(JSON.stringify({
+  code: _currentCode, originalCode: _originalCode, layout: _currentState,
+  originalLayout: _originalState, changes: _pendingChanges,
+})) : null;
+window.restoreDeckWorkspace = (snapshot, sourceBlock = null) => {
+  const saved = JSON.parse(JSON.stringify(snapshot));
+  clearDeckPanel();
+  _currentCode = saved.code;
+  _originalCode = saved.originalCode;
+  _currentState = saved.layout;
+  _originalState = saved.originalLayout;
+  _pendingChanges = saved.changes || [];
+  _sourceCodeBlock = sourceBlock;
+  _openDeckPanel();
+  _renderDeck(_currentState);
+};
 window.applyDeckEdits = _commitChanges;
 window.openDeviceWorkspace = () => { _openDeckPanel(); _showLoading(); };
 window.ensureDeckWorkspace = () => { _openDeckPanel(); };

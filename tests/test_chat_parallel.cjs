@@ -39,7 +39,7 @@ function setup() {
     refreshChatList:async()=>ctx.syncChatActivity(), localStorage:{setItem(){},removeItem(){}}, alert(){},
     TextDecoder, AbortController, clearInterval(){}, setTimeout(){}, console:{error(){}},
     fetch:async (url,options={})=>{
-      requests.push({url,method:options.method || 'GET'});
+      requests.push({url,method:options.method || 'GET',body:options.body ? JSON.parse(options.body) : undefined});
       if(!url.endsWith('/stream')) return {ok:true,json:async()=>[]};
       const id=url.split('/')[2]; let finish;
       const pending=new Promise(resolve=>finish=resolve); let done=false;
@@ -218,4 +218,31 @@ test('a deck rendering failure is an error rather than a completed task',async()
   w.streams.get('a')('__STATUS__:Generating...\n__STATUS__:__FORMAT__:json\n{"protocol":"demo"}');
   await request;
   assert.equal(w.jobs.get('a').status,'error');
+});
+
+
+test('chat sends the current user-configured deck and selected device on every request',async()=>{
+  const w=setup();
+  let layout={platform:'Robot XYZ',layout_type:'grid',positions:[{slot:'1',labware:'sample plate',wells:{A1:{volume:40}}}]};
+  w.ctx.window.workspace.generationLayout=()=>layout;
+  w.ctx.window.workspace.deviceContext='Robot XYZ';
+  const first=w.ctx.sendMessage({message:'Prepare a dilution'});await tick();
+  assert.deepEqual(w.requests.at(-1).body.deck_layout,layout);
+  assert.equal(w.requests.at(-1).body.device,'Robot XYZ');
+  w.streams.get('a')('Ready');await first;
+  layout={...layout,positions:[{slot:'2',labware:'destination plate'}]};
+  const next=w.ctx.sendMessage({message:'Use the updated deck'});await tick();
+  assert.deepEqual(w.requests.at(-1).body.deck_layout,layout);
+  w.streams.get('a')('Updated');await next;
+});
+
+test('chat navigation saves the outgoing deck before changing the active chat',async()=>{
+  const w=setup();const saved=[];
+  w.ctx.window.workspace.rememberDeck=()=>saved.push(w.ctx.currentChatId);
+  await w.ctx.loadChatHistory('b');
+  assert.deepEqual(saved,['a']);
+  vm.runInContext(newChat,w.ctx);
+  w.ctx.setTrashView=()=>{};w.ctx.window.workspace.landing=()=>{};
+  await w.ctx.createNewChat({persist:false});
+  assert.deepEqual(saved,['a','b']);
 });

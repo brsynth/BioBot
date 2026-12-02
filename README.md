@@ -41,20 +41,24 @@ The book icon beside the workspace device name opens existing manuals and API re
 ### Device search on the landing page
 While the configured liquid-handler discovery cycle is incomplete, the home page shows preparation progress and opens automatically when discovery finishes. Administration remains accessible to approved administrators, including during catalog resets.
 
-The landing page asks **On what device?** above a slim, single-line textbox.
+The landing page asks **Which programmable device would you like to use?**
+above a slim, single-line textbox.
 Typing filters all matching exact models in one dropdown at the textbox's width,
 without family drill-downs or API calls per keystroke. Search uses names and
 source-backed capability descriptions across manufacturers; Enter can discover
 additional matching physical models online. Categories do not restrict visibility.
 
-Choosing a model attaches it to the textbox as an editable device chip and changes
-the title to **What protocol would you like to prepare?** Device verification,
-workspace preparation and documentation indexing start in the background while
-the user writes. Clicking the attachment changes the device while preserving the
-protocol draft. The chat opens only when the protocol description is submitted.
-That prompt is saved immediately, and generation waits for the selected device
-if it is still preparing. A pending preparation and the resulting protocol reuse
-the same private chat rather than creating duplicates.
+Choosing an exact model verifies the device and opens its visual deck and chat
+as soon as the workspace is ready. The device name stays visible in the workspace
+header. Users can configure the deck or describe a protocol in chat; each request
+includes the current physical deck configuration, including edits made before
+writing the first prompt. There is no separate protocol question or device
+attachment on the landing page. Preparation progress and retryable errors remain
+visible while the device is being checked. A pending preparation and its workspace
+reuse the same private chat rather than creating duplicates.
+Switching chats within the open page preserves each chat’s configured deck and
+unapplied edits while a request runs. Returning after generation completes opens
+the new protocol result. These workspace snapshots last for the current page session.
 
 Every physical model remains independently selectable even when documented models
 share a programming engine. Manufacturer sources must establish compatible APIs

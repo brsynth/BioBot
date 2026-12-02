@@ -95,13 +95,9 @@ body.workspace-app.landing #device-model-choices {max-height:none;overflow:visib
 body.workspace-app.landing #landing-stage:has(#landing-device-suggestions button:nth-child(7)):has(#landing-device-suggestions:not([hidden])),
 body.workspace-app.landing #landing-stage:has(#device-model-choices button:nth-child(7)) {justify-content:flex-start;padding-top:30px}
 
-#landing-question,.landing-device-attachment {display:none}
+#landing-question {display:none}
 body.landing #landing-question {display:block;font:600 21px/1.35 var(--font-sans);letter-spacing:-.3px;text-align:center;margin:0 0 18px;color:var(--text-primary)}
 body.landing .input-wrapper {display:grid;grid-template-columns:minmax(0,1fr) auto}
-body.landing .landing-device-attachment:not([hidden]) {display:inline-flex;align-items:center;gap:7px;max-width:100%;box-sizing:border-box;margin:0 0 10px;border:1px solid var(--border-light);border-radius:6px;padding:6px 8px;background:var(--protocol-soft);color:var(--protocol-accent);font:500 12px/1.4 var(--font-sans);cursor:pointer;text-align:left}
-.landing-device-attachment svg {flex:none}
-#landing-device-name {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.landing-device-attachment:focus-visible {outline:2px solid var(--accent);outline-offset:2px}
 
 body.clean-shell:not(.landing) .app-banner .brand .bench-carriage {animation-name:chat-logo-pipette;animation-duration:5s}
 body.clean-shell:not(.landing) .app-banner .brand .bench-drop {animation-name:chat-logo-drop;animation-duration:5s}

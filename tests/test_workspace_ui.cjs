@@ -54,7 +54,7 @@ function setup() {
       else if (url === '/protocols/saved' && options.method === 'DELETE') {trashed.push(...saved.splice(0).map(protocol=>({...protocol,deleted_at:'2026-11-08T13:00:00+00:00'}))); value = {success:true};}
       else if (url === '/protocols/saved') value = {name:saved[0].name,device_name:saved[0].device,code:saved[0].code};
       else if (url === '/chat') value = {chat_id:'new-chat'};
-      else if (url.endsWith('/device')) value = deviceResult ? await deviceResult : {platform:'Robot XYZ',layout_type:'grid',positions:[]};
+      else if (url.endsWith('/device')) value = deviceResult ? await deviceResult : {platform:data.device,layout_type:'grid',positions:[]};
       else throw Error('Unexpected request '+url);
       return {ok:true,json:async()=>value};
     },
@@ -66,33 +66,30 @@ function setup() {
 }
 const tick = () => new Promise(setImmediate);
 
-test('landing asks for a device, attaches it, and opens chat only after the protocol answer',async()=>{
+test('device selection opens the visual deck and chat before a protocol is requested',async()=>{
   const w=setup();await tick();
+  assert.equal(w.get('landing-question').textContent,'Which programmable device would you like to use?');
   assert.equal(await w.context.window.workspace.startDevice('Robot XYZ'),true);
-  assert.equal(w.context.currentChatId,null);
-  assert.equal(w.context.document.body.classList.contains('landing'),true);
-  assert.equal(w.get('landing-device-attachment').hidden,false);
-  assert.equal(w.get('landing-device-name').textContent,'Robot XYZ');
-  assert.match(w.get('landing-question').textContent,/protocol/);
-  assert.equal(w.calls.some(call=>call.url==='/chat'),false);
-  assert.equal(await w.context.window.workspace.startDevice('Prepare a dilution'),false);
   assert.equal(w.context.currentChatId,'new-chat');
   assert.equal(w.context.document.body.classList.contains('landing'),false);
-  assert.equal(w.calls.find(call=>call.url==='/chat').data.prepare_device,true);
+  assert.equal(w.state.layout.platform,'Robot XYZ');
+  assert.equal(w.context.window.workspace.deviceContext,'Robot XYZ');
+  assert.match(w.get('message').textContent,/visual deck.*current deck layout/);
+  assert.equal(w.calls.some(call=>call.url?.endsWith('/stream')),false);
+  assert.equal(await w.context.window.workspace.startDevice('Prepare a dilution'),false);
 });
 
-test('the attached device can be edited while preserving the protocol draft',async()=>{
-  const w=setup();await tick();
-  await w.context.window.workspace.selectLandingDevice('Robot XYZ',true);
-  w.get('input').value='Dilute the sample tenfold';
-  w.get('landing-device-attachment').events.click();
-  assert.match(w.get('landing-question').textContent,/device/);
-  assert.equal(w.context.window.workspace.choosingDevice,true);
-  await w.context.window.workspace.selectLandingDevice('Other Model',true);
-  assert.equal(w.get('input').value,'Dilute the sample tenfold');
-  assert.equal(w.get('landing-device-name').textContent,'Other Model');
+
+test('a late validation cannot open a deck after returning home',async()=>{
+  const w=setup();await tick();let finish;
+  w.deferValidation(new Promise(resolve=>finish=resolve));
+  const opening=w.context.window.workspace.selectLandingDevice('Robot XYZ',true);
+  w.context.window.workspace.landing();
+  finish({name:'Robot XYZ'});await opening;
+  assert.equal(w.state.layout,null);
   assert.equal(w.calls.some(call=>call.url==='/chat'),false);
 });
+
 
 test('saved protocols open as fixed library snapshots and create a chat only when explicitly edited', async()=>{
   const w = setup(); await tick();
@@ -171,15 +168,14 @@ test('a slow device response cannot reopen a deck after starting a new chat', as
 });
 
 
-test('choosing a cached device keeps the protocol question on landing without opening a chat', async()=>{
+test('choosing a cached device opens its deck without a protocol request', async()=>{
   const w=setup(); await tick();
   assert.equal(w.get('device-select').options[0].textContent,'Selected device');
   w.get('device-select').value='Robot XYZ'; w.get('device-select').events.change();
   await tick();
-  assert.equal(w.context.currentChatId,null);
-  assert.equal(w.state.layout,null);
-  assert.match(w.get('landing-question').textContent,/protocol/);
-  assert.equal(w.context.document.body.classList.contains('landing'),true);
+  assert.equal(w.context.currentChatId,'new-chat');
+  assert.equal(w.state.layout.platform,'Robot XYZ');
+  assert.equal(w.context.document.body.classList.contains('landing'),false);
   assert.equal(w.calls.some(call=>call.url?.endsWith('/stream')),false);
 });
 
@@ -255,10 +251,7 @@ test('the landing page and typed device stay in place until dispatch validation 
   assert.equal(opened,0);
   assert.match(w.get('device-choice-status').textContent,/Checking/);
   validate({name:'Robot XYZ',device_id:'robot_xyz'}); await choosing;
-  assert.equal(w.context.document.body.classList.contains('landing'),true);
-  assert.match(w.get('landing-question').textContent,/protocol/);
-  assert.equal(opened,0);
-  await w.context.window.workspace.startDevice('Prepare a dilution');
+  assert.equal(w.context.currentChatId,'new-chat');
   assert.equal(w.context.document.body.classList.contains('landing'),false);
   assert.equal(opened,1);
 });
@@ -290,7 +283,7 @@ test('only an empty chat without a device or a running task needs device choice 
 });
 
 
-test('background device preparation finishes on landing without opening its chat', async()=>{
+test('background device preparation opens the deck once the model is ready', async()=>{
   const w=setup(); await tick();
   w.context.setTimeout=(callback,delay)=>delay===1000 ? setImmediate(callback) : 1;
   w.deferValidation(Promise.resolve({catalog_job:'robotxyz',status:'building',name:'Robot XYZ'}));
@@ -299,10 +292,9 @@ test('background device preparation finishes on landing without opening its chat
   await w.context.window.workspace.chooseDevice('Robot XYZ');
   const polls=w.calls.map((call,index)=>({call,index})).filter(({call})=>call.url.startsWith('/devices/discovery/'));
   assert.equal(polls.length,2);
-  assert.equal(w.calls.some(call=>call.url==='/chat'),false);
-  assert.equal(w.state.layout,null);
-  assert.equal(w.context.document.body.classList.contains('landing'),true);
-  assert.match(w.get('landing-question').textContent,/protocol/);
+  assert.equal(w.calls.filter(call=>call.url==='/chat').length,1);
+  assert.equal(w.state.layout.platform,'Robot XYZ');
+  assert.equal(w.context.document.body.classList.contains('landing'),false);
 });
 
 test('a failed catalog entry displays its error and creates no chat', async()=>{
@@ -315,23 +307,19 @@ test('a failed catalog entry displays its error and creates no chat', async()=>{
 });
 
 
-test('a saved device stays on landing after validation until the protocol is submitted', async()=>{
-  const w=setup(); await tick();
-  let ready;
+test('a saved device opens its deck as soon as validation finishes',async()=>{
+  const w=setup();await tick();let ready;
   w.deferValidation(new Promise(resolve=>ready=resolve));
   const opening=w.context.window.workspace.chooseDevice('Robot XYZ',null,true);
   await tick();
-  assert.equal(w.calls.some(call=>call.url==='/chat'),false);
   assert.equal(w.context.document.body.classList.contains('landing'),true);
-  ready({name:'Robot XYZ',device_id:'robot_xyz',status:'ready'});
-  await opening;
-  assert.equal(w.calls.filter(call=>call.url==='/chat').length,0);
-  assert.equal(w.context.document.body.classList.contains('landing'),true);
-  assert.equal(await w.context.window.workspace.startDevice('  '),true);
-  assert.equal(w.calls.filter(call=>call.url==='/chat').length,0);
-  await w.context.window.workspace.startDevice('Prepare a dilution');
+  assert.equal(w.context.window.workspace.busy,true);
+  ready({name:'Robot XYZ',status:'ready'});await opening;
   assert.equal(w.calls.filter(call=>call.url==='/chat').length,1);
+  assert.equal(w.context.document.body.classList.contains('landing'),false);
+  assert.equal(w.state.layout.platform,'Robot XYZ');
 });
+
 
 test('Enter submission resolves cached landing names before falling back to checking an unknown device',async()=>{
   const w=setup();await tick();
@@ -359,6 +347,8 @@ test('submission dismisses autocomplete and shows a checking status while awaiti
   await opening;
   assert.match(w.get('device-choice-status').textContent,/exact physical model/);
   assert.equal(w.get('device-model-choices').children.length,2);
+  assert.equal(w.context.window.workspace.busy,false);
+  assert.equal(w.get('send').disabled,false);
   assert.equal(w.calls.some(call=>call.url==='/chat'),false);
 });
 
@@ -422,22 +412,15 @@ test('device preparation appears in history without opening chat when the wait t
   assert.equal(w.context.document.body.classList.contains('landing'),true);
 });
 
-test('protocol submission opens chat while selected-device preparation is still running',async()=>{
-  const w=setup();await tick();let verified;
-  w.deferValidation(new Promise(resolve=>verified=resolve));
-  const preparation=w.context.window.workspace.selectLandingDevice('Robot XYZ',true);
-  await tick();
-  assert.equal(w.context.document.body.classList.contains('landing'),true);
-  assert.equal(w.get('landing-device-name').textContent,'Robot XYZ');
-  assert.equal(w.context.window.workspace.busy,false);
-  assert.equal(w.context.window.workspace.choosingDevice,false);
-  assert.equal(await w.context.window.workspace.startDevice('Prepare a dilution'),false);
-  assert.equal(w.context.document.body.classList.contains('landing'),false);
-  assert.equal(w.context.currentChatId,'new-chat');
-  verified({status:'ready',name:'Robot XYZ',device_id:'robot_xyz'});
-  await preparation;await tick();
-  assert.equal(w.calls.filter(call=>call.url==='/chat').length,1);
+test('a preparation chat is reused when its deck becomes ready',async()=>{
+  const w=setup();await tick();
+  w.deferValidation(Promise.resolve({name:'Robot XYZ',status:'ready',chat_id:'prepared-chat'}));
+  await w.context.window.workspace.selectLandingDevice('Robot XYZ',true);
+  assert.equal(w.context.currentChatId,'prepared-chat');
+  assert.equal(w.calls.some(call=>call.url==='/chat'),false);
+  assert.equal(w.state.layout.platform,'Robot XYZ');
 });
+
 
 test('one prompt containing a device and protocol opens chat without asking for the protocol again', async () => {
   const w = setup(); await tick();
@@ -451,13 +434,56 @@ test('one prompt containing a device and protocol opens chat without asking for 
   assert.equal(w.calls.filter(call => call.url === '/chat').length, 1);
 });
 
-test('a combined request opens its chat while device preparation continues in the background', async () => {
-  const w = setup(); await tick();
-  w.deferValidation(Promise.resolve({name:'Maker Model 10',catalog_job:'maker10',chat_id:'preparing-chat',status:'building',has_protocol_request:true}));
-  assert.equal(await w.context.window.workspace.startDevice('Dilute DNA on Maker Model 10'), false);
-  assert.equal(w.context.currentChatId, 'preparing-chat');
-  assert.equal(w.context.window.workspace.deviceContext, 'Maker Model 10');
-  assert.equal(w.context.document.body.classList.contains('landing'), false);
-  assert.equal(w.calls.some(call => call.url === '/chat'), false);
-  await tick(); w.context.window.workspace.landing();
+test('a combined request waits for the selected deck before sending the protocol',async()=>{
+  const w=setup();await tick();let ready;
+  w.deferValidation(new Promise(resolve=>ready=resolve));
+  const opening=w.context.window.workspace.startDevice('Dilute DNA on Robot XYZ');
+  await tick();assert.equal(w.context.currentChatId,null);
+  ready({name:'Robot XYZ',chat_id:'prepared-chat',has_protocol_request:true});
+  assert.equal(await opening,false);
+  assert.equal(w.context.currentChatId,'prepared-chat');
+  assert.equal(w.state.layout.platform,'Robot XYZ');
+});
+
+test('returning to a running chat restores its configured deck instead of loading the default',async()=>{
+  const w=setup();await tick();
+  w.context.currentChatId='original';
+  const draft={code:null,layout:{platform:'Robot XYZ',positions:[{id:'1',labware:'plate'},{id:'2',labware:'reservoir'}]},changes:[{type:'add_labware'}]};
+  w.context.window.snapshotDeckWorkspace=()=>structuredClone(draft);
+  w.context.window.workspace.rememberDeck();
+  w.context.window.workspace.switchChat();
+  w.context.currentChatId='other';
+  let restored;
+  w.context.window.restoreDeckWorkspace=saved=>{restored=saved;};
+  w.context.currentChatId='original';w.context.isTyping=true;
+  w.get('history').querySelectorAll=()=>[];
+  w.context.window.workspace.restoreChat('original','Robot XYZ');
+  assert.deepEqual(restored,draft);
+  assert.equal(w.calls.some(call=>call.url?.endsWith('/device')),false);
+});
+
+test('returning after generation completes opens the new protocol rather than an older deck snapshot',async()=>{
+  const w=setup();await tick();w.context.currentChatId='original';
+  w.context.window.snapshotDeckWorkspace=()=>({code:null,layout:{platform:'Robot XYZ'}});
+  w.context.window.workspace.rememberDeck();
+  w.get('history').querySelectorAll=()=>[{_protocolCode:'new protocol'}];
+  let parsed;
+  w.context.window.parseDeckFromCode=code=>{parsed=code;};
+  w.context.window.restoreDeckWorkspace=()=>{throw Error('Stale deck restored');};
+  w.context.window.workspace.restoreChat('original','Robot XYZ');
+  assert.equal(parsed,'new protocol');
+});
+
+test('returning to an unchanged protocol keeps its local deck edits instead of reparsing it',async()=>{
+  const w=setup();await tick();w.context.currentChatId='original';
+  const draft={code:'existing protocol',layout:{platform:'Robot XYZ',positions:[{id:'2',labware:'reservoir'}]},changes:[{type:'move_labware'}]};
+  w.context.window.snapshotDeckWorkspace=()=>structuredClone(draft);
+  w.context.window.workspace.rememberDeck();
+  const link={_protocolCode:'existing protocol'};
+  w.get('history').querySelectorAll=()=>[link];
+  let restored;
+  w.context.window.restoreDeckWorkspace=(saved,source)=>{restored=saved;assert.equal(source,link);};
+  w.context.window.parseDeckFromCode=()=>{throw Error('Local edits would be replaced');};
+  w.context.window.workspace.restoreChat('original','Robot XYZ');
+  assert.deepEqual(restored,draft);
 });

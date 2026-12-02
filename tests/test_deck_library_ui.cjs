@@ -1315,3 +1315,23 @@ test('paired inspection includes fixed configurable loading interfaces',()=>{
   const deck=w.context._renderPairedInspection(state);
   assert.equal(deck.children.filter(item=>item.draggable===true).length,2);
 });
+
+test('workspace snapshots restore labware, pending edits and the discard baseline without fetching',()=>{
+  const w=setup();
+  vm.runInContext(`
+    _currentCode = null; _originalCode = null;
+    _originalState = JSON.parse(JSON.stringify(state));
+    _currentState.positions[0].labware = 'reservoir';
+    _pendingChanges = [{type:'add_labware',slot:'a',new:'reservoir'}];
+    savedWorkspace = window.snapshotDeckWorkspace();
+    _currentState.positions[0].labware = 'other plate';
+    clearDeckPanel = function() {};
+    _openDeckPanel = function() {};
+    window.restoreDeckWorkspace(savedWorkspace);
+  `,w.context);
+  assert.equal(w.context.rendered.positions[0].labware,'reservoir');
+  assert.equal(vm.runInContext('_pendingChanges[0].new',w.context),'reservoir');
+  assert.equal(vm.runInContext('_originalState.positions[0].labware',w.context),undefined);
+  assert.equal(w.context.window.getWorkspaceProtocol().code,null);
+  assert.equal(w.requests.length,0);
+});

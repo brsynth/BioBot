@@ -10,8 +10,9 @@
   const actions = document.getElementById("protocol-actions");
   const notice = document.getElementById("protocol-notice");
   const chats = new Map();
+  const chatDecks = new Map();
   let selectedDevice = "", protocolName = "", sourceProtocol = null, creating = null, deviceRequest = null, pageVersion = 0;
-  let landingSelection = null, editingDevice = false, protocolDraft = "", landingChecking = false;
+  let landingSelection = null, landingChecking = false;
   let noticeTimer, libraryProtocol = null, exportRunning = false, exportReady = false, exportCurrent = false;
   // Errors and warnings belong to their chat: kept per chat until closed, shown again on return.
   let noticeChat = null;
@@ -127,85 +128,62 @@
     window.setInspectorVisible?.(inspector.hidden);
   });
   function renderLandingQuestion() {
-    const protocolStep = !!landingSelection?.attached && !editingDevice;
-    document.body.dataset.landingStep = protocolStep ? "protocol" : "device";
-    document.getElementById("landing-question").textContent = protocolStep ? "What protocol would you like to prepare?" : "On what device?";
-    document.getElementById("landing-device-attachment").hidden = !protocolStep;
-    document.getElementById("landing-device-name").textContent = landingSelection?.name || "";
-    userInputElem.setAttribute("aria-label", protocolStep ? "Describe your protocol" : "Device manufacturer, model or description");
+    document.getElementById("landing-question").textContent = "Which programmable device would you like to use?";
+    userInputElem.setAttribute("aria-label", "Device manufacturer, model or description");
   }
-  function attachLandingDevice(selection) {
-    if (landingSelection !== selection || !document.body.classList.contains("landing")) return;
-    if (!selection.attached) {
-      selection.attached = true; editingDevice = false;
-      userInputElem.value = protocolDraft; userInputElem.style.height = "auto";
-    }
-    landingChecking = false; sendBtn.disabled = false;
-    renderLandingQuestion(); userInputElem.focus();
-  }
-  document.getElementById("landing-device-attachment")?.addEventListener("click", () => {
-    if (!landingSelection) return;
-    protocolDraft = userInputElem.value;
-    editingDevice = true;
-    renderLandingQuestion(); userInputElem.value = landingSelection.name;
-    window.landingEquipment?.editDevice?.(); userInputElem.focus(); userInputElem.select();
-  });
   async function selectLandingDevice(name, trusted = false, prompt = name) {
     landingSelection?.controller.abort();
-    const selection = landingSelection = {name, controller:new AbortController(), attached:false};
-    let identify;
-    selection.identified = new Promise(resolve => {identify = resolve;});
-    landingChecking = !trusted;
+    const selection = landingSelection = {name, controller:new AbortController()};
+    landingChecking = true;
+    sendBtn.disabled = true;
     let timedOut = false;
     const timeout = setTimeout(() => {timedOut = true; selection.controller.abort();}, 90000);
     const status = document.getElementById("device-choice-status");
     status.classList.remove("is-error"); status.textContent = "Checking device…";
     showModelChoices([]); if(window.landingEquipment?.beginCheck)window.landingEquipment.beginCheck();
     else window.landingEquipment?.dismissSearch();
-    if (trusted) attachLandingDevice(selection);
     selection.preparation = (async () => {
       try {
         const ready = await resolveDevice("/devices/validate", {...post({device:name, prompt}), signal:selection.controller.signal}, async (message, result) => {
           if (landingSelection !== selection) return;
           selection.chatId = result.chat_id || selection.chatId;
           selection.name = result.name || selection.name;
-          attachLandingDevice(selection);
-          identify(result);
-          if (document.body.classList.contains("landing")) status.textContent = "Preparing your device in the background. You can describe the protocol now.";
+          status.textContent = `Preparing ${selection.name} for your BioBot workspace…`;
           if (result.chat_id) await refreshChatList();
         });
         if (landingSelection !== selection) return null;
         if (ready.incomplete) {
           if (document.body.classList.contains("landing")) {
-            landingSelection = null; editingDevice = false; renderLandingQuestion();
+            landingSelection = null; renderLandingQuestion();
             status.textContent = "Choose an exact physical model below.";
             showModelChoices(ready.options || ready.choices);
           }
           return null;
         }
         selection.name = ready.name; selection.ready = ready;
-        attachLandingDevice(selection);
-        identify(ready);
-        if (document.body.classList.contains("landing")) status.textContent = "Device ready.";
-        return ready;
+        clearTimeout(timeout);
+        currentChatId = ready.chat_id || selection.chatId || null;
+        selectedDevice = ready.name;
+        enterChat();
+        const opened = await chooseDevice(ready.name, null, trusted);
+        return landingSelection === selection && opened ? ready : null;
       } catch (error) {
         if (landingSelection === selection && (timedOut || error.name !== "AbortError")) {
           status.classList.add("is-error");
           status.textContent = timedOut && selection.chatId
-            ? "Device preparation continues in the background. Open History to follow it, or describe your protocol here."
+            ? "Device preparation continues in the background. Open History to follow it, or select the device again to retry."
             : timedOut ? "Checking the device took too long. Please select it again to retry." : error.message;
         }
         return null;
       } finally {
-        identify(null);
         clearTimeout(timeout);
-        if (landingSelection === selection) {landingChecking = false; sendBtn.disabled = isTyping;}
+        if (landingSelection === selection || !landingSelection) {landingChecking = false; syncActions();}
       }
     })();
     return selection.preparation;
   }
   function enterChat() {
-    leaveProtocol(); document.body.classList.remove("landing"); userInputElem.placeholder = ""; userInputElem.setAttribute("aria-label", "Message BioBot"); userInputElem.wrap = "off";
+    leaveProtocol(); document.body.classList.remove("landing"); userInputElem.placeholder = "Describe your protocol or ask about this deck"; userInputElem.setAttribute("aria-label", "Message BioBot"); userInputElem.wrap = "off";
     window.ensureDeckWorkspace?.();
   }
   function landing() {
@@ -215,12 +193,12 @@
     pageVersion++; creating = null;
     deviceRequest?.abort(); deviceRequest = null;
     selectedDevice = ""; protocolName = ""; sourceProtocol = null;
-    landingSelection?.controller.abort(); landingSelection = null; editingDevice = false; protocolDraft = ""; landingChecking = false;
+    landingSelection?.controller.abort(); landingSelection = null; landingChecking = false;
     document.body.classList.add("landing");
     renderLandingQuestion();
     deviceSelect.value = "";
     userInputElem.value = ""; userInputElem.style.height = "auto";
-    userInputElem.placeholder = ""; userInputElem.setAttribute("aria-label", "Device manufacturer, model or description"); userInputElem.wrap = "off";
+    userInputElem.placeholder = "Enter a manufacturer and model"; userInputElem.setAttribute("aria-label", "Device manufacturer, model or description"); userInputElem.wrap = "off";
     showNotice("");
     document.getElementById("device-choice-status").textContent = ""; deviceSelect.disabled = false;
     sendBtn.disabled = false;
@@ -229,7 +207,7 @@
   async function ensureChat() {
     if (currentChatId) return currentChatId;
     const version = pageVersion;
-    if (!creating) creating = json("/chat", post({ protocol_id: sourceProtocol, device: selectedDevice, prepare_device: !!landingSelection?.attached })).then(async data => {
+    if (!creating) creating = json("/chat", post({ protocol_id: sourceProtocol, device: selectedDevice, prepare_device: !!landingSelection?.ready })).then(async data => {
       if (version !== pageVersion) throw new DOMException("Chat changed", "AbortError");
       currentChatId = data.chat_id;
       localStorage.setItem("lastChatId", currentChatId);
@@ -263,7 +241,7 @@
     deviceSelect.value = selectedDevice;
 
   }
-  // All landing selections attach a device; the protocol answer opens the chat.
+  // Validating a model opens its visual workspace before the first protocol request.
   function deviceBubble(device, trusted = true) {
     const bubble = document.createElement("button");
     bubble.type = "button"; bubble.className = "device-bubble"; bubble.textContent = device;
@@ -335,10 +313,11 @@
       }
       selectedDevice = state.platform;
       window.showDeviceDeck(state);
-      if (!chatHistoryElem.querySelector(".chat-message")) say(`Your ${selectedDevice} workspace is ready. What would you like to prepare?`);
+      if (!chatHistoryElem.querySelector(".chat-message")) say(`Your ${selectedDevice} workspace is ready in BioBot. Configure the visual deck or describe your protocol here. I’ll use your current deck layout in each request.`);
       await Promise.all([refreshDevices(), refreshChatList()]);
       selectChatListItem(chatId);
       userInputElem.focus();
+      return state;
     } catch (error) {
       if (deviceRequest === controller && (timedOut || error.name !== "AbortError")) {
         const message = timedOut
@@ -552,6 +531,11 @@
       await window.parseDeckFromCode(protocol.code);
     } catch (error) {if (error.name !== "AbortError") showNotice(error.message);}
   });
+  function rememberDeck(chatId = currentChatId) {
+    if (!chatId || libraryProtocol) return;
+    const snapshot = window.snapshotDeckWorkspace?.();
+    if (snapshot) chatDecks.set(chatId, snapshot);
+  }
   function switchChat() {
     leaveProtocol();
     window.floatingChat?.detach();
@@ -565,12 +549,18 @@
     selectedDevice = device || chats.get(chatId)?.device || "";
     deviceSelect.value = selectedDevice;
     const links = chatHistoryElem.querySelectorAll(".protocol-deck-link");
-    if (links.length) {const link = links[links.length - 1]; window.parseDeckFromCode(link._protocolCode, link);}
+    const link = links.length ? links[links.length - 1] : null;
+    const saved = chatDecks.get(chatId);
+    // A reply completed while away: open its new protocol. Otherwise retain all user edits.
+    if (saved && (!link || link._protocolCode === saved.code)) {
+      window.restoreDeckWorkspace(saved, link);
+    } else if (link) window.parseDeckFromCode(link._protocolCode, link);
     else if (selectedDevice) {
       if (isTyping) chooseDetectedDevice(selectedDevice);
       else chooseDevice(selectedDevice);
     }
   }
+
   deviceSelect.addEventListener("change", () => {
     if (deviceSelect.value) chooseDevice(deviceSelect.value);
   });
@@ -765,10 +755,10 @@
     }, needsDevice(chatId) {
       const chat = chats.get(chatId);
       return !!chat && !chat.device && chat.has_messages === false && !chat.run;
-    }, switchChat, refreshTrash, landing, enterChat, ensureChat, analyzingIcon, chooseDevice, selectLandingDevice, chooseSeries, deviceDetected,
+    }, switchChat, rememberDeck, refreshTrash, landing, enterChat, ensureChat, analyzingIcon, chooseDevice, selectLandingDevice, chooseSeries, deviceDetected,
     clearDeviceChoices() {
       if (deviceRequest) return;
-      if (!landingSelection?.attached || editingDevice) document.getElementById("device-choice-status").textContent = "";
+      document.getElementById("device-choice-status").textContent = "";
       showModelChoices([]);
     },
     deckChanged, syncActions, restoreChat, rememberChat: chat => {chats.set(chat.chat_id, chat); syncNameActions();},
@@ -776,35 +766,12 @@
     async startDevice(message) {
       if (!document.body.classList.contains("landing")) return false;
       if (!message.trim()) return true;
-      if (landingSelection?.attached && !editingDevice) {
-        const selection = landingSelection;
-        selectedDevice = selection.name;
-        currentChatId = selection.chatId || null;
-        try {
-          await ensureChat();
-          const chatId = currentChatId;
-          enterChat();
-          window.openDeviceWorkspace?.();
-          selection.preparation.then(ready => {
-            if (ready && currentChatId === chatId && !window.getWorkspaceProtocol?.()?.code) chooseDetectedDevice(ready.name);
-          });
-          return false; // The second answer is sent as the first protocol prompt.
-        } catch (error) {
-          const status = document.getElementById("device-choice-status");
-          status.classList.add("is-error"); status.textContent = error.message;
-          return true;
-        }
-      }
       const device = message.trim() || deviceSelect.value;
       if (!device) return true;
-      const saved=window.landingEquipment?.resolve(device);
-      const preparation = selectLandingDevice(saved?.name || device, !!saved, message);
-      const selection = landingSelection;
-      const identified = await selection.identified;
-      if (selection !== landingSelection) return true;
-      if (identified?.has_protocol_request && selection.attached) return window.workspace.startDevice(message);
-      await preparation;
-      return true;
+      const saved = window.landingEquipment?.resolve(device);
+      const ready = await selectLandingDevice(saved?.name || device, !!saved, message);
+      // A combined device/protocol request can continue once its deck is loaded.
+      return !ready?.has_protocol_request;
     },
     generationLayout() {
       const state = window.getWorkspaceProtocol?.().layout;
@@ -813,7 +780,7 @@
       return {platform, layout_type, workspace, grid, positions:positions?.filter(pos => pos.configurable !== false),
         instruments:instruments?.filter(item => item.configurable !== false), plates, carriers};
     },
-    get choosingDevice() {return !landingSelection?.attached || editingDevice;},
+    get choosingDevice() {return document.body.classList.contains("landing");},
     get readOnly() {return !!libraryProtocol;},
     get deviceContext() {return selectedDevice;},
     get busy() {const protocol = window.getWorkspaceProtocol?.(); return !!libraryProtocol || landingChecking || !!deviceRequest || !!(protocol?.code && protocol.pending);} };

@@ -705,6 +705,7 @@ async function resumeChatRun(chat) {
 async function loadChatHistory(chatId) {
   if (!chatId) return;
   const loadVersion = ++chatLoadVersion;
+  window.workspace?.rememberDeck?.();
   currentChatId = chatId;
   window.workspace?.switchChat();
   localStorage.setItem("lastChatId", chatId);
@@ -971,6 +972,7 @@ function selectChatListItem(chatId) {
 async function createNewChat({persist = true} = {}) {
   chatLoadVersion++;
   setTrashView(false);
+  window.workspace?.rememberDeck?.();
   currentChatId = null;
   localStorage.removeItem("lastChatId");
   chatHistoryElem.replaceChildren();
