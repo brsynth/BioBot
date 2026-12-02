@@ -42,7 +42,10 @@ function setup() {
       requests.push({url,method:options.method || 'GET',body:options.body ? JSON.parse(options.body) : undefined});
       if(!url.endsWith('/stream')) return {ok:true,json:async()=>[]};
       const id=url.split('/')[2]; let finish;
-      const pending=new Promise(resolve=>finish=resolve); let done=false;
+      const pending=new Promise((resolve,reject)=>{
+        finish=resolve;
+        options.signal?.addEventListener('abort',()=>{const error=new Error('Aborted');error.name='AbortError';reject(error);},{once:true});
+      }); let done=false;
       streams.set(id,finish);
       return {ok:true,status:200,headers:{get:()=>7},body:{getReader:()=>({read:async()=>{
         if(done) return {done:true}; done=true;
@@ -81,6 +84,55 @@ test('two chats stream independently; navigation preserves running views and com
   await w.ctx.loadChatHistory('b');
   assert.equal(w.jobs.get('b').status,'read');
   assert.equal(w.ctx.isTyping,false);
+});
+
+test('Stop releases a silent chat without waiting for another response chunk and keeps other chats running',async()=>{
+  const w=setup();
+  const first=w.ctx.sendMessage({message:'first'});await tick();
+  await w.ctx.loadChatHistory('b');
+  const second=w.ctx.sendMessage({message:'second'});await tick();
+  await w.ctx.loadChatHistory('a');
+  await w.ctx.stopChatAnswer();
+  await first;
+  const stopped=w.requests.find(request=>request.url==='/chat/a/stop');
+  assert.equal(stopped.body.run_id,7);
+  assert.equal(w.jobs.get('a').status,'stopped');
+  assert.equal(w.ctx.isTyping,false);
+  assert.equal(w.ctx.sendBtn.disabled,false);
+  assert.equal(w.jobs.get('b').status,'running');
+  assert.deepEqual(w.decks,[]);
+  assert.match(w.jobs.get('a').view.children.at(-1).textContent,/Stopped by the user/);
+  w.streams.get('b')('Second answer');await second;
+});
+
+test('Stop failures are visible and do not silently abort a running reply',async()=>{
+  const w=setup();
+  const first=w.ctx.sendMessage({message:'first'});await tick();
+  const fetch=w.ctx.fetch;
+  w.ctx.fetch=(url,options)=>url.endsWith('/stop') ? Promise.resolve({ok:false}) : fetch(url,options);
+  await w.ctx.stopChatAnswer();
+  assert.equal(w.jobs.get('a').status,'running');
+  assert.equal(w.jobs.get('a').controller.signal.aborted,false);
+  assert.match(w.jobs.get('a').view.children.at(-1).textContent,/Could not stop/);
+  w.streams.get('a')('Answer');await first;
+});
+
+test('Stop clicked before response headers waits for the correct run id and then cancels it',async()=>{
+  const w=setup();let releaseHeaders;
+  const headers=new Promise(resolve=>releaseHeaders=resolve);
+  const fetch=w.ctx.fetch;
+  w.ctx.fetch=async(url,options)=>{
+    const response=await fetch(url,options);
+    if(url.endsWith('/stream')) await headers;
+    return response;
+  };
+  const first=w.ctx.sendMessage({message:'first'});await tick();
+  const stop=w.ctx.stopChatAnswer();await tick();
+  assert.equal(w.jobs.get('a').stopping,true);
+  assert.equal(w.requests.some(request=>request.url.endsWith('/stop')),false);
+  releaseHeaders();await stop;await first;
+  assert.equal(w.requests.find(request=>request.url.endsWith('/stop')).body.run_id,7);
+  assert.equal(w.jobs.get('a').status,'stopped');
 });
 
 test('New chat creates and selects its history entry while another response continues', async()=>{

@@ -9,6 +9,72 @@ import uuid
 
 @unittest.skipUnless(os.environ.get('BIOBOT_TEST_DB') == '1', 'requires isolated PostgreSQL integration environment')
 class ChatTrashTests(unittest.TestCase):
+    def test_stop_finishes_replay_while_ai_is_silent_and_old_task_cannot_overwrite_a_new_answer(self):
+        from threading import Event
+        from concurrent.futures import ThreadPoolExecutor
+        import time
+        entered,release,finished=Event(),Event(),Event()
+        signals=[]
+        with self.connection() as conn,conn.cursor() as cursor:
+            cursor.execute("UPDATE users SET api_key='test-placeholder' WHERE id=1")
+        def prepare(message,*args,**kwargs):
+            if message == 'First slow request':
+                signals.append(kwargs['stop_event'])
+                entered.set()
+                try:
+                    if not release.wait(5): raise RuntimeError('Test release timed out')
+                finally:
+                    finished.set()
+                return iter(['Late answer that must never appear'])
+            return iter(['New answer'])
+        requester=self.server.app.test_client()
+        with requester.session_transaction() as session:
+            session['user']=1;session['encryption_key']='test-key'
+        with patch.object(self.server,'decrypt_text',return_value='sk-test'), \
+             patch.object(self.server,'process_user_query',side_effect=prepare),ThreadPoolExecutor(max_workers=1) as pool:
+            initial=pool.submit(requester.post,'/chat/one/stream',json={'message':'First slow request'},buffered=True)
+            try:
+                self.assertTrue(entered.wait(2))
+                run=next(chat for chat in self.client.get('/chats').json if chat['chat_id']=='one')['run']
+                response=self.client.post('/chat/one/stop',json={'run_id':run['id']})
+                self.assertTrue(response.json['stopped'])
+                self.assertTrue(signals[0].is_set())
+                self.assertIn(b'Stopped by the user',initial.result(timeout=2).data)
+                self.assertFalse(finished.is_set())  # The provider has not returned yet.
+                self.assertEqual(self.client.get('/chat/one').json[-1]['content'],'Stopped by the user.')
+                newer=self.client.post('/chat/one/stream',json={'message':'Second request'},buffered=True)
+                self.assertIn(b'New answer',newer.data)
+                self.assertFalse(self.client.post('/chat/one/stop',json={'run_id':run['id']}).json['stopped'])
+            finally:
+                release.set()
+            self.assertTrue(finished.wait(2))
+            deadline=time.monotonic()+2
+            while run['id'] in self.server._chat_stops and time.monotonic()<deadline:
+                time.sleep(.01)
+            self.assertNotIn(run['id'],self.server._chat_stops)
+        answers=[message['content'] for message in self.client.get('/chat/one').json]
+        self.assertNotIn('Late answer that must never appear',answers)
+        self.assertEqual(answers.count('Stopped by the user.'),1)
+        self.assertEqual(answers[-1],'New answer')
+        current=next(chat for chat in self.client.get('/chats').json if chat['chat_id']=='one')['run']
+        self.assertNotEqual(current['id'],run['id'])
+        self.assertEqual(current['status'],'done')
+
+    def test_stop_is_owner_only_and_old_run_requests_do_not_cancel_the_current_run(self):
+        from threading import Event
+        run_id=str(uuid.uuid4());stop=Event()
+        with self.connection() as conn,conn.cursor() as cursor:
+            cursor.execute("INSERT INTO chat_runs(chat_id,id,user_id) VALUES('one',%s,1)",(run_id,))
+        self.server._chat_stops[run_id]=stop
+        self.addCleanup(self.server._chat_stops.pop,run_id,None)
+        self.assertFalse(self.client.post('/chat/one/stop',json={'run_id':str(uuid.uuid4())}).json['stopped'])
+        self.assertFalse(stop.is_set())
+        with self.client.session_transaction() as session: session['user']=2
+        self.assertEqual(self.client.post('/chat/one/stop',json={'run_id':run_id}).status_code,404)
+        self.assertFalse(stop.is_set())
+        with self.client.session_transaction() as session: session.clear()
+        self.assertEqual(self.client.post('/chat/one/stop').status_code,403)
+
     def setUp(self):
         sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'biobot'))
         import config

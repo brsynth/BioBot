@@ -1212,7 +1212,7 @@ def reconnect_chat_stream(chat_id):
     return chat_run_response(chat_id, user_id, run["id"], run["message_id"])
 
 
-def _apply_chat_deck_edit(chat_id, user_id, snapshot, operations, api_key):
+def _apply_chat_deck_edit(chat_id, user_id, snapshot, operations, api_key, stop=None):
     """Change only this owner's workspace, using the same pending-edit model as the deck UI."""
     from deck_edits import apply_deck_edits, resolve_catalog_item
     conn = get_db_connection()
@@ -1228,6 +1228,8 @@ def _apply_chat_deck_edit(chat_id, user_id, snapshot, operations, api_key):
                 raise ValueError("Use the device selected for this chat.")
             updated = apply_deck_edits(current, operations, lambda name, kind, pos:
                 resolve_catalog_item(row["device_name"], name, kind, pos, api_key))
+            if stop is not None and stop.is_set():
+                raise RuntimeError('Stopped by the user.')
             execute(conn, "UPDATE chat_names SET workspace_state=%s WHERE chat_id=%s AND user_id=%s AND deleted_at IS NULL",
                     (encrypt_message(json.dumps(updated)), chat_id, user_id))
         return updated
@@ -1284,15 +1286,20 @@ def _retry_preparation(operation, stop, streaming=False, status_format="__RAG_ST
     from engine import RAG_STATUS_PREFIX
     for attempt in range(3):
         delivered = False
+        result = None
         try:
             if stop.is_set():
                 raise RuntimeError('Stopped by the user.')
             result = operation()
+            if stop.is_set():
+                raise RuntimeError('Stopped by the user.')
             if not streaming:
                 return result
             if result is None:
                 raise RuntimeError("Couldn't process your request. Please try again.")
             for chunk in result:
+                if stop.is_set():
+                    raise RuntimeError('Stopped by the user.')
                 delivered = delivered or not chunk.startswith(RAG_STATUS_PREFIX)
                 yield chunk
             return
@@ -1305,6 +1312,10 @@ def _retry_preparation(operation, stop, streaming=False, status_format="__RAG_ST
             yield status_format.format('Still preparing… reconnecting to the AI service.')
             if stop.wait(2 ** (attempt + 1)):
                 raise RuntimeError('Stopped by the user.')
+        finally:
+            close = getattr(result,'close',None)
+            if streaming and callable(close):
+                close()
 
 
 #For streaming :
@@ -1480,7 +1491,7 @@ def chat_stream(chat_id):
                 finally:
                     ready_conn.close()
             result = _retry_preparation(lambda: process_user_query(user_message, messages, model_for("main"), api_key=user_api_key, debug=debug_logs,
-                                        device=device or _chat_device({"chat_id": chat_id}, user_id), run_key=chat_id), stop, streaming=True)
+                                        device=device or _chat_device({"chat_id": chat_id}, user_id), run_key=run_id, stop_event=stop), stop, streaming=True)
             for chunk in result:
                 if chunk.startswith(RAG_STATUS_PREFIX):
                     status_text = chunk[len(RAG_STATUS_PREFIX):]
@@ -1502,7 +1513,7 @@ def chat_stream(chat_id):
                 if chunk.startswith(DECK_EDIT_MARKER):
                     plan = json.loads(chunk[len(DECK_EDIT_MARKER):])
                     if plan.get("operations"):
-                        updated = _apply_chat_deck_edit(chat_id, user_id, workspace_snapshot, plan["operations"], user_api_key)
+                        updated = _apply_chat_deck_edit(chat_id, user_id, workspace_snapshot, plan["operations"], user_api_key, stop)
                         yield "__STATUS__:__DECK_UPDATED__:" + json.dumps(updated) + "\n"
                         chunk = plan["message"] or "Updated your deck."
                         if updated.get("code") and updated.get("changes"):
@@ -1528,6 +1539,8 @@ def chat_stream(chat_id):
                         raise RuntimeError("The deck is still being prepared. Please retry your request.")
                 yield full_reply
         except Exception as e:
+            if stop.is_set():
+                return
             import sys
             print(f"Stream error: {e}", file=sys.stderr, flush=True)
             error_msg = str(e).lower()
@@ -1553,6 +1566,8 @@ def chat_stream(chat_id):
             yield full_reply
 
         # --- Save to DB (after streaming is complete) ---
+        if stop.is_set():
+            return
         try:
             save_content = full_reply
 
@@ -1590,6 +1605,9 @@ def chat_stream(chat_id):
             conn2 = None
             try:
                 conn2 = get_db_connection()
+                active = fetchone_dict(conn2, "SELECT 1 FROM chat_runs WHERE chat_id=%s AND id=%s AND status='running' FOR UPDATE", (chat_id,run_id))
+                if not active or stop.is_set():
+                    return
                 execute(conn2,
                     """
                     INSERT INTO chat_history (user_id, chat_id, role, content, created_at)
@@ -1639,7 +1657,7 @@ def chat_stream(chat_id):
         def save(state):
             conn = get_db_connection()
             try:
-                execute(conn, "UPDATE chat_runs SET output = %s, status = %s, updated_at = NOW() WHERE chat_id = %s AND id = %s",
+                execute(conn, "UPDATE chat_runs SET output = %s, status = %s, updated_at = NOW() WHERE chat_id = %s AND id = %s AND status='running'",
                         (encrypt_message(output), state, chat_id, run_id), commit=True)
             finally:
                 conn.close()
@@ -1667,18 +1685,18 @@ def chat_stream(chat_id):
             finally:
                 try:
                     chunks.close()
-                    _chat_stops.pop(chat_id, None)
+                    _chat_stops.pop(run_id, None)
                     save(status)
                 finally:
                     if owner is not None:
                         owner.close()
     from threading import Thread, Event
-    stop = _chat_stops[chat_id] = Event()
+    stop = _chat_stops[run_id] = Event()
     Thread(target=copy_context().run, args=(run_task,), name=f"chat-{chat_id}", daemon=False).start()
     return chat_run_response(chat_id, user_id, run_id, message_id)
 
 
-_chat_stops = {}  # chat id -> stop signal of its running answer
+_chat_stops = {}  # unique run id -> stop signal, including runs still waiting on an API call
 
 
 @app.route("/chat/<chat_id>/stop", methods=["POST"])
@@ -1689,16 +1707,28 @@ def stop_chat(chat_id):
         return jsonify({"error": "Not logged in"}), 403
     conn = get_db_connection()
     try:
-        if not fetchone_dict(conn, "SELECT 1 FROM chat_names WHERE chat_id = %s AND user_id = %s", (chat_id, user_id)):
-            return jsonify({"error": "Chat not found"}), 404
+        with conn:
+            if not fetchone_dict(conn, "SELECT 1 FROM chat_names WHERE chat_id=%s AND user_id=%s AND deleted_at IS NULL", (chat_id,user_id)):
+                return jsonify({'error':'Chat not found'}), 404
+            run = fetchone_dict(conn, "SELECT id::text,message_id,status FROM chat_runs WHERE chat_id=%s AND user_id=%s FOR UPDATE", (chat_id,user_id))
+            requested = (request.get_json(silent=True) or {}).get('run_id')
+            if not run or run['status'] != 'running' or (requested and requested != run['id']):
+                return jsonify({'stopped':False})
+            signal = _chat_stops.get(run['id'])
+            if signal:
+                signal.set()
+            from engine import cancel_run
+            cancel_run(run['id'])
+            message = 'Stopped by the user.'
+            execute(conn, "UPDATE chat_runs SET status='error',output=%s,seen=FALSE,updated_at=NOW() WHERE chat_id=%s AND id=%s",
+                    (encrypt_message('__FAILED_CODE__:' + message),chat_id,run['id']))
+            if run['message_id']:
+                execute(conn, '''INSERT INTO chat_history(user_id,chat_id,role,content)
+                    SELECT %s,%s,'assistant',%s WHERE NOT EXISTS (
+                        SELECT 1 FROM chat_history WHERE user_id=%s AND chat_id=%s AND role='assistant' AND id>%s)''',
+                    (user_id,chat_id,encrypt_message(message),user_id,chat_id,run['message_id']))
     finally:
         conn.close()
-    from engine import RUNNING
-    if chat_id in _chat_stops:
-        _chat_stops[chat_id].set()
-    proc = RUNNING.pop(chat_id, None)
-    if proc and proc.poll() is None:
-        proc.kill()
     return jsonify({"stopped": True})
 
 

@@ -6,6 +6,9 @@ from api_budget import metered_openai
 OpenAI = metered_openai(OpenAI)
 import os
 import tempfile
+import signal
+from contextlib import contextmanager
+from concurrent.futures import CancelledError
 from config import get_api_key
 from model_settings import model_for
 from questionnaire import check_sufficient_info
@@ -193,7 +196,8 @@ Return ONLY one word: code, deck, general, or out. No explanation, no punctuatio
     )
     return response.output_text.strip().lower()
 
-def run_gpt_stream(chat_history, model=None, api_key=None):
+def run_gpt_stream(chat_history, model=None, api_key=None, stop_event=None):
+    _check_stopped(stop_event)
     model = model or model_for("main")
     client = get_openai_client(api_key)
     
@@ -211,11 +215,17 @@ def run_gpt_stream(chat_history, model=None, api_key=None):
 
     assistant_text = ""
 
-    for event in response:
-        if event.type == "response.output_text.delta":
-            token = event.delta
-            assistant_text += token
-            yield token
+    try:
+        for event in response:
+            _check_stopped(stop_event)
+            if event.type == "response.output_text.delta":
+                token = event.delta
+                assistant_text += token
+                yield token
+    finally:
+        close = getattr(response,'close',None)
+        if callable(close):
+            close()
 
     chat_history.append({
         "role": "assistant",
@@ -234,21 +244,63 @@ FORMAT_MARKER = "__FORMAT__:"
 QUESTIONS_MARKER = "__QUESTIONS__:"
 DECK_EDIT_MARKER = "__DECK_EDIT__:"
 
-RUNNING = {}  # run key (chat id) -> generation process, so a run can be stopped
+RUNNING = {}  # unique run id -> generation process
 
 
-def process_user_query(user_query, chat_history, model, api_key=None, export=False, debug=False, device=None, run_key=None):
+def _check_stopped(stop_event):
+    if stop_event is not None and stop_event.is_set():
+        raise CancelledError('Stopped by the user.')
+
+
+def cancel_run(run_key):
+    proc = RUNNING.get(run_key)
+    if proc is not None and proc.poll() is None:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+
+@contextmanager
+def _generation_process(*args, run_key=None, stop_event=None, **kwargs):
+    _check_stopped(stop_event)
+    proc = subprocess.Popen(*args, start_new_session=True, **kwargs)
+    if run_key:
+        RUNNING[run_key] = proc
+    try:
+        _check_stopped(stop_event)
+        yield proc
+    finally:
+        if proc.poll() is None:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        proc.wait()
+        close = getattr(proc.stdout, 'close', None)
+        if callable(close):
+            close()
+        if run_key and RUNNING.get(run_key) is proc:
+            RUNNING.pop(run_key, None)
+
+
+def process_user_query(user_query, chat_history, model, api_key=None, export=False, debug=False, device=None, run_key=None, stop_event=None):
+    _check_stopped(stop_event)
     history = [msg for msg in chat_history]
     classification = "code" if export else classify_prompt(user_query, chat_history=history, api_key=api_key)
+    _check_stopped(stop_event)
     if classification == "deck":
         def _deck_generator():
+            _check_stopped(stop_event)
             yield RAG_STATUS_PREFIX + "Updating your deck…"
             from deck_edits import plan_deck_edit
             plan = plan_deck_edit(user_query, history, get_openai_client(api_key), model_for("main"))
+            _check_stopped(stop_event)
             yield FORMAT_MARKER + "text\n" + DECK_EDIT_MARKER + json.dumps(plan)
         return _deck_generator()
     if classification == "code" and not export and not os.environ.get("BIOBOT_SKIP_SUFFICIENT_CHECK"):
         assessment = check_sufficient_info(user_query, history, api_key or get_api_key(), allow_general=True)
+        _check_stopped(stop_event)
         if isinstance(assessment, dict):
             return iter([QUESTIONS_MARKER + json.dumps(assessment)])
         if assessment is not None:
@@ -272,7 +324,7 @@ def process_user_query(user_query, chat_history, model, api_key=None, export=Fal
             # Keep diagnostics out of the reply without letting a full stderr pipe
             # block a long-running documentation/indexing process.
             with tempfile.TemporaryFile(mode="w+t") as errors:
-                proc = subprocess.Popen(
+                with _generation_process(
                     [
                         "python3", "main_rag.py",
                         user_query,
@@ -282,69 +334,69 @@ def process_user_query(user_query, chat_history, model, api_key=None, export=Fal
                     stderr=errors,
                     text=True,
                     bufsize=1,
-                    env=env
-                )
-                if run_key:
-                    RUNNING[run_key] = proc
+                    env=env, run_key=run_key, stop_event=stop_event
+                ) as proc:
 
-                final_code_lines = []
-                failed_code_content = None
-                is_failed = False
-                detected_format = "text"
-                sent_questions = False
+                    final_code_lines = []
+                    failed_code_content = None
+                    is_failed = False
+                    detected_format = "text"
+                    sent_questions = False
 
-                for raw_line in proc.stdout:
-                    trimmed = raw_line.strip()
-                    if not trimmed:
-                        if is_failed:
-                            failed_code_content += "\n"
-                        elif final_code_lines:
-                            final_code_lines.append("\n")
-                        continue
-                    if trimmed.startswith(RAG_QUESTIONS_PREFIX):
-                        sent_questions = True
-                        # Structured questions from sufficiency check — pass through to frontend
-                        yield QUESTIONS_MARKER + trimmed[len(RAG_QUESTIONS_PREFIX):]
-                    elif trimmed.startswith(RAG_STEP_PREFIX):
-                        yield RAG_STATUS_PREFIX + trimmed[len(RAG_STEP_PREFIX):]
-                    elif trimmed.startswith(RAG_FORMAT_PREFIX):
-                        detected_format = trimmed[len(RAG_FORMAT_PREFIX):]
-                    elif trimmed.startswith(RAG_FAILED_PREFIX):
-                        is_failed = True
-                        failed_code_content = trimmed[len(RAG_FAILED_PREFIX):]
-                    elif is_failed:
-                        failed_code_content += "\n" + raw_line.rstrip()
-                    elif trimmed.startswith("consolidated request:"):
-                        continue
+                    for raw_line in proc.stdout:
+                        _check_stopped(stop_event)
+                        trimmed = raw_line.strip()
+                        if not trimmed:
+                            if is_failed:
+                                failed_code_content += "\n"
+                            elif final_code_lines:
+                                final_code_lines.append("\n")
+                            continue
+                        if trimmed.startswith(RAG_QUESTIONS_PREFIX):
+                            sent_questions = True
+                            # Structured questions from sufficiency check — pass through to frontend
+                            yield QUESTIONS_MARKER + trimmed[len(RAG_QUESTIONS_PREFIX):]
+                        elif trimmed.startswith(RAG_STEP_PREFIX):
+                            yield RAG_STATUS_PREFIX + trimmed[len(RAG_STEP_PREFIX):]
+                        elif trimmed.startswith(RAG_FORMAT_PREFIX):
+                            detected_format = trimmed[len(RAG_FORMAT_PREFIX):]
+                        elif trimmed.startswith(RAG_FAILED_PREFIX):
+                            is_failed = True
+                            failed_code_content = trimmed[len(RAG_FAILED_PREFIX):]
+                        elif is_failed:
+                            failed_code_content += "\n" + raw_line.rstrip()
+                        elif trimmed.startswith("consolidated request:"):
+                            continue
+                        else:
+                            final_code_lines.append(raw_line.rstrip() + "\n")
+
+                    proc.wait()
+                    _check_stopped(stop_event)
+                    errors.seek(0)
+                    stderr_out = errors.read()
+                    if proc.returncode != 0:
+                        print("main_rag.py error:", stderr_out)
+                        if "api_budget.BudgetError: " in stderr_out:
+                            from api_budget import BudgetError
+                            raise BudgetError(stderr_out.rsplit("api_budget.BudgetError: ", 1)[1].splitlines()[0])
+                        if "timeout" in stderr_out.lower() or "timed out" in stderr_out.lower():
+                            raise RuntimeError("Protocol preparation timed out. Please retry your request.")
+                        raise RuntimeError("Protocol generation failed. Please retry your request.")
+
+                    # Send format + content as a single yield
+                    if is_failed and failed_code_content:
+                        yield FORMAT_MARKER + detected_format + "\n" + FAILED_CODE_MARKER + failed_code_content
                     else:
-                        final_code_lines.append(raw_line.rstrip() + "\n")
-
-                proc.wait()
-                errors.seek(0)
-                stderr_out = errors.read()
-                if proc.returncode != 0:
-                    print("main_rag.py error:", stderr_out)
-                    if "api_budget.BudgetError: " in stderr_out:
-                        from api_budget import BudgetError
-                        raise BudgetError(stderr_out.rsplit("api_budget.BudgetError: ", 1)[1].splitlines()[0])
-                    if "timeout" in stderr_out.lower() or "timed out" in stderr_out.lower():
-                        raise RuntimeError("Protocol preparation timed out. Please retry your request.")
-                    raise RuntimeError("Protocol generation failed. Please retry your request.")
-
-                # Send format + content as a single yield
-                if is_failed and failed_code_content:
-                    yield FORMAT_MARKER + detected_format + "\n" + FAILED_CODE_MARKER + failed_code_content
-                else:
-                    content = "".join(final_code_lines).strip()
-                    if content:
-                        yield FORMAT_MARKER + detected_format + "\n" + content
-                    elif not sent_questions:
-                        raise RuntimeError("Protocol generation ended without an answer. Please retry your request.")
+                        content = "".join(final_code_lines).strip()
+                        if content:
+                            yield FORMAT_MARKER + detected_format + "\n" + content
+                        elif not sent_questions:
+                            raise RuntimeError("Protocol generation ended without an answer. Please retry your request.")
 
         return _rag_generator()
 
     elif classification in {"general", "out"}:
-        return run_gpt_stream(history, model, api_key=api_key)
+        return run_gpt_stream(history, model, api_key=api_key, stop_event=stop_event)
     
     else:
-        return run_gpt_stream(history, model, api_key=api_key)
+        return run_gpt_stream(history, model, api_key=api_key, stop_event=stop_event)

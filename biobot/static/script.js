@@ -26,7 +26,12 @@ function syncChatActivity() {
   chatRequestDone = isTyping ? job.done : Promise.resolve();
   sendBtn.disabled = isTyping;
   const stopBtn = document.getElementById("stop-btn");
-  if (stopBtn) stopBtn.hidden = !isTyping;  // stop is offered while this chat is answering
+  if (stopBtn) {
+    stopBtn.hidden = !isTyping;
+    stopBtn.disabled = !!job?.stopping;
+    stopBtn.title = job?.stopping ? 'Stopping…' : 'Stop';
+    stopBtn.setAttribute('aria-label',stopBtn.title);
+  }
   window.workspace?.syncActions();
   const visible = document.visibilityState !== "hidden"
     && !document.body?.classList.contains?.("landing") && !window.workspace?.readOnly
@@ -685,13 +690,14 @@ function renderChatMessages(messages, target = chatHistoryElem) {
 async function resumeChatRun(chat) {
   if (chatJobs.has(chat.chat_id)) return;
   const view = document.createElement("div"); view.className = "chat-session-view";
-  const job = {view, status:"running", done:Promise.resolve(), device:chat.device};
+  const job = {view, status:"running", done:Promise.resolve(), device:chat.device, runId:chat.run.id};
   chatJobs.set(chat.chat_id, job);
   syncChatActivity();
   try {
     const response = await fetch(`/chat/${chat.chat_id}`);
     if (!response.ok) throw new Error("Could not reconnect to this chat.");
     const messages = await response.json();
+    if (job.stopRequested) return;
     renderChatMessages(messages.filter(message => message.id <= chat.run.message_id), view);
     await sendMessage({resume:chat.run, chatId:chat.chat_id});
   } catch (error) {
@@ -1055,6 +1061,7 @@ async function sendMessage(edit = {}) {
   const chatId = edit.chatId || currentChatId;
   const requestController = new AbortController();
   let finishChatRequest;
+  let markStarted;
   const view = chatJobs.get(chatId)?.view || document.createElement("div");
   view.className = "chat-session-view";
   if (!chatJobs.has(chatId)) {
@@ -1062,7 +1069,8 @@ async function sendMessage(edit = {}) {
     chatHistoryElem.appendChild(view);
   }
   const resumedDevice = chatJobs.get(chatId)?.device;
-  const job = {view, controller:requestController, status:"running", done:new Promise(resolve => finishChatRequest = resolve)};
+  const job = {view, controller:requestController, status:"running", done:new Promise(resolve => finishChatRequest = resolve),
+    started:new Promise(resolve => markStarted = resolve)};
   chatJobs.set(chatId, job);
   syncChatActivity();
   const addReply = (text, sender, id) => addMessage(text, sender, id, view);
@@ -1132,10 +1140,12 @@ async function sendMessage(edit = {}) {
     }
     const messageId = Number(res.headers.get("X-User-Message-Id"));
     job.runId = res.headers.get("X-Chat-Run-Id");
+    markStarted(job.runId);
     if (userDiv) renderUserMessage(userDiv, message, messageId || edit.messageId);
     if (!res.body) throw new Error("No response body");
 
     for await (const part of readChatReply(res.body)) {
+      if (job.stopRequested) continue;
       if (part.type === "status") {
         if (part.content.startsWith("__FORMAT__:")) {
           replyFormat = part.content.slice("__FORMAT__:".length);
@@ -1191,6 +1201,7 @@ async function sendMessage(edit = {}) {
       }
     }
 
+    if (job.stopRequested) return;
     if (!firstChunkReceived) throw new Error("No answer was received. Please retry your request.");
     if (replyMode === "text" && botDiv._buffer && !botDiv._buffer.startsWith("```")) {
       botDiv.appendChild(document.createTextNode(botDiv._buffer));
@@ -1235,7 +1246,8 @@ async function sendMessage(edit = {}) {
     selectChatListItem(currentChatId);
 
   } catch (err) {
-    job.status = "error";
+    if (job.stopRequested) {job.status = 'stopped'; return;}
+    job.status = 'error';
     if (err.name === "AbortError") return;
     clearInterval(thinkingInterval);
     const thinkingElem = view.querySelector("#thinking-message");
@@ -1245,22 +1257,45 @@ async function sendMessage(edit = {}) {
     appendChunkToBotMessage(errorDiv, "Error: " + err.message);
     console.error(err);
   } finally {
+    markStarted(null);
     edit.questionnaireSummary?.querySelector(".summary-generating")?.remove();
     statusDiv?.remove();
     clearInterval(thinkingInterval);
     view.querySelector("#thinking-message")?.remove();
-    if (job.status === "running") job.status = "done";
+    if (job.status === "running") job.status = job.stopRequested ? 'stopped' : 'done';
     finishChatRequest();
+    syncChatActivity();
+  }
+}
+
+async function stopChatAnswer() {
+  const chatId = currentChatId;
+  const job = chatJobs.get(chatId);
+  if (!job || job.status !== 'running' || job.stopping) return;
+  job.stopping = true;
+  job.stopRequested = true;
+  syncChatActivity();
+  try {
+    const runId = job.runId || await job.started;
+    if (!runId) return;
+    const response = await fetch(`/chat/${chatId}/stop`, {method:'POST',
+      headers:{'Content-Type':'application/json'},body:JSON.stringify({run_id:runId})});
+    if (!response.ok) throw new Error('Could not stop the response. Please try again.');
+    job.status = 'stopped';
+    job.controller?.abort();
+    addMessage('','bot',null,job.view).textContent = 'Stopped by the user.';
+  } catch (error) {
+    job.stopRequested = false;
+    addMessage('','bot',null,job.view).textContent = error.message;
+  } finally {
+    job.stopping = false;
     syncChatActivity();
   }
 }
 
 // --- Event Listeners ---
 sendBtn.addEventListener("click", sendMessage);
-document.getElementById("stop-btn")?.addEventListener("click", async () => {
-  if (!currentChatId) return;
-  try { await fetch(`/chat/${currentChatId}/stop`, {method: "POST"}); } catch (_) {}
-});
+document.getElementById("stop-btn")?.addEventListener("click", stopChatAnswer);
 userInputElem.addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.isComposing && (!e.shiftKey || document.body.classList.contains("landing"))) {
     e.preventDefault();
