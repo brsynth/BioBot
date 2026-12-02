@@ -487,7 +487,12 @@ def admin_workspace():
     if not actor:
         return "Administrator access required.", 403
     session.setdefault("admin_csrf", secrets.token_urlsafe(32))
-    response = app.make_response(render_template("admin.html", user_id=actor, version=__version__, is_admin=True, admin_view=True))
+    conn = get_db_connection()
+    try:
+        user = fetchone_dict(conn, "SELECT first_name, last_name, email FROM users WHERE id = %s", (actor,))
+    finally:
+        conn.close()
+    response = app.make_response(render_template("admin.html", user=user, user_id=actor, version=__version__, is_admin=True, admin_view=True))
     response.headers['Cache-Control'] = 'no-store'
     return response
 

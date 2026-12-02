@@ -314,7 +314,9 @@
 .workspace-app .sidebar.collapsed .history-toolbar .new-chat-btn {display:none}
 .container:has(> .deck-panel:not(.hidden)):has(.sidebar.collapsed) > .app-left {flex-basis:calc(56px + clamp(300px,26vw,360px))}
 .account-menu {position:relative; flex-shrink:0; margin-left:auto; display:flex; flex-direction:row-reverse; align-items:center; gap:8px}
-.account-menu > summary {list-style:none; cursor:pointer; display:grid; place-items:center; width:38px; height:38px; border-radius:50%; color:var(--accent); background:var(--protocol-soft)}
+.account-menu > summary {list-style:none; cursor:pointer; display:flex; align-items:center; justify-content:center; gap:8px; min-width:38px; height:38px; padding:0 10px; box-sizing:border-box; border-radius:19px; color:var(--accent); background:var(--protocol-soft)}
+.account-menu > summary > svg {flex:none}
+.account-username {max-width:min(180px,25vw); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:13px; font-weight:500}
 .account-menu > summary::-webkit-details-marker {display:none}
 .account-menu-content {display:flex; flex-direction:row; align-items:center; gap:6px; white-space:nowrap}
 /* Right to left from the account icon: log out, settings, appearance. */

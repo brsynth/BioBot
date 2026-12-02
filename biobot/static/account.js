@@ -1,5 +1,6 @@
 // Shared account controls for User and Admin workspaces.
 function syncAccountAccess(data) {
+  if ('first_name' in data || 'last_name' in data || 'email' in data) syncAccountName(data);
   for (const id of ["admin-btn", "admin-workspace-link"]) {
     const link = document.getElementById(id);
     if (link) link.hidden = data.is_admin !== true;
@@ -25,6 +26,15 @@ function syncAccountAccess(data) {
       } catch (error) {button.disabled=false;alert(error.message);}
     }); access.replaceChildren(button);
   }
+}
+
+function syncAccountName(data) {
+  const label = document.getElementById('account-username');
+  if (!label) return;
+  const name = [data.first_name, data.last_name].filter(Boolean).map(value => value.trim()).filter(Boolean).join(' ')
+    || data.email || 'Account';
+  label.textContent = name;
+  label.title = name;
 }
 
 // --- Account controls ---
@@ -115,6 +125,7 @@ document.getElementById("logout-btn").addEventListener("click", () => {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Update failed");
 
+      syncAccountName(payload);
       showNotification("Your profile has been updated!");
       modal.classList.add("hidden");
     } catch (err) {
