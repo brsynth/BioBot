@@ -651,14 +651,13 @@
   document.getElementById("protocol-view-copy")?.addEventListener("click", () => copyButton.click());
   document.getElementById("protocol-view-download")?.addEventListener("click", () => {
     const code = window.getWorkspaceProtocol?.()?.code;
-    if (!code) return;
+    if (!code || !libraryProtocol?.id) return;
     const format = FORMAT_CONFIG[detectFormat(code)] || FORMAT_CONFIG.text;
     const link = document.createElement("a");
     const name = (libraryProtocol?.name || protocolName || "protocol").replace(/[\\/:*?"<>|]/g, "_");
-    link.href = URL.createObjectURL(new Blob([code], {type: format.mime}));
     link.download = name.endsWith(format.ext) ? name : name + format.ext;
+    link.href = `/protocols/${libraryProtocol.id}/download?filename=${encodeURIComponent(link.download)}`;
     document.body.appendChild(link); link.click(); link.remove();
-    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
   });
   copyButton.addEventListener("click", async () => {
     try {await navigator.clipboard.writeText(window.getWorkspaceProtocol().code); showNotice("Protocol copied.");}
@@ -768,13 +767,13 @@
     if (start && job.state === "running") refreshExportingChats();
     if (job.state === "running") exportTimer = setTimeout(() => pollExport(false, true), 3000);
     else if (job.state === "error" && deliver) showNotice(`Code generation failed: ${job.error}`, true);
-    else if (job.state === "done") { showDownload(job.code); if (deliver && job.warning) showNotice(job.warning, true); }
-    if (job.state !== "done" && job.previous) showDownload(job.previous.code, false);
+    else if (job.state === "done") { showDownload(job.code, true, job.download_url); if (deliver && job.warning) showNotice(job.warning, true); }
+    if (job.state !== "done" && job.previous) showDownload(job.previous.code, false, job.previous.download_url);
     revertTo = job.state !== "done" ? job.previous?.protocol || null : null;
     if (exportRevert) exportRevert.hidden = !revertTo;
   }
   // A ready file is offered as a link next to the Share icon.
-  function showDownload(code, current = true) {
+  function showDownload(code, current = true, downloadUrl = null) {
     exportCode = code;
     exportCurrent = !!code && current;
     // Always shown; usable only once code matching the current protocol exists.
@@ -785,11 +784,11 @@
     if (String(exportLink.href || "").startsWith("blob:")) URL.revokeObjectURL(exportLink.href);
     exportLink.hidden = false;
     exportLink.removeAttribute("href");
-    if (!code) return;
+    if (!code || !downloadUrl) return;
     const format = FORMAT_CONFIG[detectFormat(code)] || FORMAT_CONFIG.text;
     const name = (protocolName || "protocol").replace(/[\\/:*?"<>|]/g, "_");
-    exportLink.href = URL.createObjectURL(new Blob([code], {type: format.mime}));
     exportLink.download = name.endsWith(format.ext) ? name : name + format.ext;
+    exportLink.href = `${downloadUrl}?filename=${encodeURIComponent(exportLink.download)}`;
   }
   downloadButton.addEventListener("click", async () => {
     // Unapplied deck or parameter edits are applied first, so the code matches what is shown.

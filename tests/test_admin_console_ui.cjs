@@ -5,7 +5,8 @@ const vm = require('node:vm');
 const source = fs.readFileSync(`${__dirname}/../biobot/static/admin_console.js`, 'utf8');
 const tick = () => new Promise(setImmediate);
 
-function setup({users = [{id:1,first_name:'First',email:'admin@example.test',admin_status:'approved'}], devices = [], models = null} = {}) {
+function setup({users = [{id:1,first_name:'First',email:'admin@example.test',admin_status:'approved'}], devices = [], models = null,
+                survey = {users:[],questions:[],tracking_started_at:'2026-12-02T12:00:00Z'}} = {}) {
   class Element {
     constructor(tag='div') {this.tagName=tag;this.children=[];this.events={};this.attributes={};this.value='';this.dataset={};this.textContent='';
       this.classList={toggle(){}};}
@@ -24,13 +25,14 @@ function setup({users = [{id:1,first_name:'First',email:'admin@example.test',adm
   get('admin-panel-devices').append(get('admin-devices'),get('admin-device-deck'));
   const timers=new Map(), calls=[];
   let serial=0;
-  const state={devices,models,modelError:false};
+  const state={devices,models,survey,modelError:false};
   const context=vm.createContext({document:{getElementById:get,createElement:tag=>new Element(tag),body:{dataset:{userId:'1'}}},window:{},AbortController,
     Option:class extends Element {constructor(text,value,defaultSelected,selected){super('option');this.textContent=text;this.value=value;this.selected=selected;}},
     setTimeout:fn=>{timers.set(++serial,fn);return serial;},clearTimeout:id=>timers.delete(id),
     fetch:async(url,options)=>{
       calls.push({url,options});
       let data=url==='/admin/users' ? users : state.devices;
+      if(url==='/admin/survey') data=state.survey;
       if (/^\/admin\/users\/\d+$/.test(url) && options.method === 'PATCH') {
         Object.assign(users.find(user => String(user.id) === url.split('/').at(-1)), JSON.parse(options.body));
         data = {ok:true};
@@ -57,6 +59,43 @@ function setup({users = [{id:1,first_name:'First',email:'admin@example.test',adm
   const text=node=>node.textContent+' '+node.children.map(text).join(' ');
   return {context,get,timers,calls,state,text};
 }
+
+test('Survey tab loads per-user milestones and answers on demand and filters by identity',async()=>{
+  const stamp='2026-12-02T12:34:56+00:00';
+  const w=setup({survey:{tracking_started_at:stamp,questions:[{id:'role',page:'About you',text:'Your role?'}],users:[
+    {id:1,first_name:'Alice',email:'alice@example.test',survey_submitted_at:stamp,first_protocol_generated_at:stamp,
+     first_protocol_downloaded_at:stamp,first_protocol_saved_at:stamp,answers:[{question_id:'role',answer:'<img src=x onerror=alert(1)>'}]},
+    {id:2,first_name:'Bob',email:'bob@example.test',answers:[]}
+  ]}});
+  await w.context.window.adminConsole.open();
+  assert.equal(w.calls.some(call=>call.url==='/admin/survey'),false);
+  w.get('admin-tab-survey').events.click();await tick();
+  assert.equal(w.get('admin-panel-survey').hidden,false);
+  assert.equal(w.get('admin-panel-users').hidden,true);
+  const table=w.get('admin-survey').children[0],body=table.children.at(-1);
+  assert.equal(body.children.length,2);
+  assert.equal(body.children[0].children.length,5);
+  for(const cell of body.children[0].children.slice(1)) assert.equal(cell.children[0].dateTime,stamp);
+  assert.match(w.text(table),/About you · Your role\?/);
+  assert.match(w.text(table),/<img src=x onerror=alert\(1\)>/);
+  assert.equal(w.text(table).includes('Not recorded'),true);
+  assert.match(w.get('admin-survey-note').textContent,/Generate code completed/);
+  w.get('admin-survey-search').value='BOB@';w.get('admin-survey-search').events.input();
+  assert.match(w.text(w.get('admin-survey')),/Bob/);
+  assert.doesNotMatch(w.text(w.get('admin-survey')),/Alice/);
+});
+
+test('Survey request failure offers retry without hiding other admin data',async()=>{
+  const w=setup({survey:{error:'Survey temporarily unavailable'}});
+  await w.context.window.adminConsole.open();
+  w.context.window.adminConsole.selectTab('survey');await tick();
+  assert.match(w.text(w.get('admin-survey')),/temporarily unavailable/);
+  assert.match(w.text(w.get('admin-users')),/First/);
+  w.state.survey={users:[],questions:[],tracking_started_at:'2026-12-02T12:00:00Z'};
+  await w.get('admin-survey').children[1].events.click();
+  assert.match(w.text(w.get('admin-survey')),/No matching users/);
+  assert.equal(w.get('admin-survey').attributes['aria-busy'],'false');
+});
 
 test('users display even when the device request hangs; timeout offers retry',async()=>{
   const w=setup({devices:'pending'});

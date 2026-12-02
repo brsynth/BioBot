@@ -65,7 +65,7 @@
     el.append(node('h4', title), node('p', subtitle, 'admin-card-summary'));
     return el;
   }
-  const tabs = ['users', 'devices', 'models'];
+  const tabs = ['users', 'devices', 'models', 'survey'];
   function selectTab(name) {
     for (const tab of tabs) {
       const active = tab === name;
@@ -75,6 +75,7 @@
     }
     scheduleDeviceRefresh();
     if (name === 'models' && !modelsLoaded) {modelsLoaded = true; loadPanel('models', refreshModels);}  // loaded on first visit
+    if (name === 'survey') loadPanel('survey', refreshSurvey);
   }
   let deviceRefreshTimer;
   function scheduleDeviceRefresh() {
@@ -99,6 +100,64 @@
       }
     });
   }
+  let surveyData = null;
+  function renderSurvey() {
+    const box = document.getElementById('admin-survey');
+    const query = document.getElementById('admin-survey-search').value.trim().toLocaleLowerCase();
+    const users = surveyData.users.filter(user => [user.first_name, user.last_name, user.email]
+      .filter(Boolean).join(' ').toLocaleLowerCase().includes(query));
+    const questions = new Map(surveyData.questions.map(question => [question.id, question]));
+    box.replaceChildren();
+    if (!users.length) {box.appendChild(node('p', 'No matching users.', 'admin-help')); return;}
+    const table = node('table', undefined, 'admin-survey-table');
+    table.appendChild(node('caption', 'Survey results per user'));
+    const head = node('thead'), headings = node('tr');
+    for (const label of ['User', 'Survey submitted', 'First script generated', 'First protocol downloaded', 'First protocol saved']) {
+      const cell = node('th', label); cell.scope = 'col'; headings.appendChild(cell);
+    }
+    head.appendChild(headings); table.appendChild(head);
+    const body = node('tbody');
+    for (const user of users) {
+      const row = node('tr'), who = node('th'); who.scope = 'row';
+      who.append(node('p', [user.first_name, user.last_name].filter(Boolean).join(' ') || user.email || `User ${user.id}`),
+                 node('p', user.email || 'No email', 'admin-help'));
+      const answers = user.answers.filter(answer => answer.answer.trim());
+      if (answers.length) {
+        const detail = node('details'), list = node('dl');
+        detail.appendChild(node('summary', `View answers (${answers.length})`));
+        for (const answer of answers) {
+          const question = questions.get(answer.question_id);
+          list.append(node('dt', question ? `${question.page} · ${question.text}` : answer.question_id), node('dd', answer.answer));
+        }
+        detail.appendChild(list); who.appendChild(detail);
+        if (!user.survey_submitted_at) who.appendChild(node('p', 'Answers saved; submission not recorded.', 'admin-help'));
+      } else who.appendChild(node('p', 'No survey answers', 'admin-help'));
+      row.appendChild(who);
+      for (const field of ['survey_submitted_at', 'first_protocol_generated_at', 'first_protocol_downloaded_at', 'first_protocol_saved_at']) {
+        const cell = node('td');
+        if (user[field]) {
+          const time = node('time', new Date(user[field]).toLocaleString(undefined, {year:'numeric', month:'short', day:'2-digit',
+            hour:'2-digit', minute:'2-digit', second:'2-digit', timeZoneName:'short'}));
+          time.dateTime = user[field]; time.title = user[field]; cell.appendChild(time);
+        } else cell.appendChild(node('span', 'Not recorded', 'admin-help'));
+        row.appendChild(cell);
+      }
+      body.appendChild(row);
+    }
+    table.appendChild(body); box.appendChild(table);
+  }
+  async function refreshSurvey() {
+    surveyData = await api('/admin/survey');
+    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const started = new Date(surveyData.tracking_started_at).toLocaleString();
+    document.getElementById('admin-survey-note').textContent = `Times shown in ${zone}. Generation means Generate code completed successfully. Tracking started ${started}; historical generation and save times use the earliest retained records. Earlier survey submissions and downloads were not recorded. Blank events are shown as “Not recorded”.`;
+    renderSurvey();
+  }
+  document.getElementById('admin-survey-search')?.addEventListener('input', () => {if (surveyData) renderSurvey();});
+  document.getElementById('admin-refresh-survey')?.addEventListener('click', async event => {
+    event.currentTarget.disabled = true;
+    try {await loadPanel('survey', refreshSurvey);} finally {event.currentTarget.disabled = false;}
+  });
   async function refreshUsers() {
     const box = document.getElementById('admin-users');
     const users = await api('/admin/users');

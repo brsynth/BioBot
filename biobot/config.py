@@ -156,6 +156,8 @@ def init_db():
         init_settings_tables(cur)
         from api_budget import init_usage_table
         init_usage_table(cur)
+        from survey_results import init_tables as init_survey_tables
+        init_survey_tables(cur)
         from device_catalog import init_catalog_tables
         init_catalog_tables(cur)
         conn.commit()

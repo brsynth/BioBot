@@ -21,6 +21,7 @@
         <button id="admin-tab-users" role="tab" aria-selected="true" aria-controls="admin-panel-users" tabindex="0"><span>Users</span><span id="admin-count-users" class="admin-count">—</span></button>
         <button id="admin-tab-devices" role="tab" aria-selected="false" aria-controls="admin-panel-devices" tabindex="-1"><span>Devices</span><span id="admin-count-devices" class="admin-count">—</span></button>
         <button id="admin-tab-models" role="tab" aria-selected="false" aria-controls="admin-panel-models" tabindex="-1"><span>Models</span></button>
+        <button id="admin-tab-survey" role="tab" aria-selected="false" aria-controls="admin-panel-survey" tabindex="-1"><span>Survey</span></button>
       </nav>
       <p class="admin-sidebar-note">Shared device knowledge and physical layouts.<br>BioBot {{ version }}</p>
     </aside>
@@ -59,6 +60,12 @@
       <section id="admin-panel-models" role="tabpanel" aria-labelledby="admin-tab-models" hidden>
         <div class="admin-page-heading"><div><p class="admin-eyebrow">OpenAI</p><h1>Models</h1><p>Choose the OpenAI model for each task and the installation's default API key. Available models and prices are refreshed daily from OpenAI.</p></div><button id="admin-refresh-models" class="btn" type="button">Refresh models and prices</button></div>
         <div id="admin-models" class="admin-record-list"></div>
+      </section>
+      <section id="admin-panel-survey" role="tabpanel" aria-labelledby="admin-tab-survey" hidden>
+        <div class="admin-page-heading"><div><p class="admin-eyebrow">User study</p><h1>Survey results</h1><p>Survey answers and the first recorded protocol milestones for each user.</p></div><button id="admin-refresh-survey" class="btn" type="button">Refresh results</button></div>
+        <label class="admin-search">Search users<input id="admin-survey-search" type="search" placeholder="Name or email"></label>
+        <p id="admin-survey-note" class="admin-help"></p>
+        <div id="admin-survey" class="admin-survey-results"></div>
       </section>
     </main>
   </div>

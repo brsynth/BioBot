@@ -541,6 +541,22 @@ def admin_users():
     return jsonify([{**row, "server_owner": is_owner(row["email"])} for row in users()])
 
 
+@app.route("/admin/survey", methods=["GET"])
+def admin_survey_results():
+    if not _admin_or_403():
+        return jsonify({"error": "Admins only"}), 403
+    from survey_results import results
+    with open(SURVEY_PATH, encoding='utf-8') as file:
+        form = json.load(file)
+    conn = get_db_connection()
+    try:
+        response = jsonify(results(conn, form))
+        response.headers['Cache-Control'] = 'no-store'
+        return response
+    finally:
+        conn.close()
+
+
 @app.route("/admin/users/<int:target>", methods=["PATCH"])
 def admin_edit_user(target):
     actor, error = _admin_write()
@@ -811,11 +827,17 @@ def survey():
             return redirect(f"/survey?page={reachable}")
         if request.method == "POST":
             sent = {q["id"]: "; ".join(request.form.getlist(q["id"])).strip() for q in pages[page - 1]["questions"]}
+            updated_answers = dict(answers)
             for q in pages[page - 1]["questions"]:
                 answer = "" if hidden(q, sent) else sent[q["id"]]
+                updated_answers[q['id']] = answer
                 execute(conn, """INSERT INTO survey_responses (user_id, question_id, answer) VALUES (%s, %s, %s)
                                  ON CONFLICT (user_id, question_id) DO UPDATE SET answer = EXCLUDED.answer, updated_at = NOW()""",
                         (user_id, q["id"], answer))
+            if page == len(pages) and request.form.get('go') != 'back' and not any(
+                    incomplete(p, updated_answers) for p in range(1, len(pages) + 1)):
+                from survey_results import record
+                record(conn, user_id, 'survey_submitted_at')
             conn.commit()
             if request.form.get("go") == "back":
                 return redirect(f"/survey?page={page - 1}")
@@ -1783,7 +1805,10 @@ def saved_protocols():
             return jsonify([dict(row, name=decrypt_message(row["name"]), created_at=stamp(row["created_at"]), deleted_at=stamp(row["deleted_at"])) for row in rows])
         protocol_id = str(uuid.uuid4())
         execute(conn, "INSERT INTO saved_protocols (id, user_id, name, device_name, code) VALUES (%s, %s, %s, %s, %s)",
-                (protocol_id, user_id, encrypt_message(name.strip()), device.strip(), encrypt_message(code)), commit=True)
+                (protocol_id, user_id, encrypt_message(name.strip()), device.strip(), encrypt_message(code)))
+        from survey_results import record
+        record(conn, user_id, 'first_protocol_saved_at')
+        conn.commit()
         return jsonify({"id": protocol_id, "name": name.strip()}), 201
     finally:
         conn.close()
@@ -1829,6 +1854,46 @@ def restore_saved_protocol(protocol_id):
         return jsonify({"success": True})
     finally:
         conn.close()
+
+
+def _protocol_download(code, default_name):
+    """Serve the actual attachment before recording the user's first download."""
+    from flask import send_file
+    from io import BytesIO
+    import re
+    if not isinstance(code, str) or not code.strip():
+        return jsonify({'error':'Protocol file not found.'}), 404
+    filename = request.args.get('filename') or default_name
+    filename = re.sub(r'[\\/:*?"<>|\x00-\x1f\x7f]', '_', filename)[:180].strip('. ') or default_name
+    response = send_file(BytesIO(code.encode('utf-8')), mimetype='text/plain; charset=utf-8',
+                         as_attachment=True, download_name=filename)
+    response.headers['Cache-Control'] = 'no-store'
+    response.headers['X-Content-Type-Options'] = 'nosniff'
+    if request.method == 'GET' and response.status_code in (200, 206):
+        from survey_results import record
+        conn = get_db_connection()
+        try:
+            record(conn, session['user'], 'first_protocol_downloaded_at')
+            conn.commit()
+        finally:
+            conn.close()
+    return response
+
+
+@app.route('/protocols/<uuid:protocol_id>/download', methods=['GET'])
+def download_saved_protocol(protocol_id):
+    user_id = session.get('user')
+    if not user_id:
+        return jsonify({'error':'Not logged in'}), 403
+    conn = get_db_connection()
+    try:
+        row = fetchone_dict(conn, '''SELECT code FROM saved_protocols
+            WHERE id=%s AND user_id=%s AND deleted_at IS NULL''', (str(protocol_id), user_id))
+    finally:
+        conn.close()
+    if not row:
+        return jsonify({'error':'Protocol not found'}), 404
+    return _protocol_download(decrypt_message(row['code']), 'protocol.txt')
 
 
 @app.route("/devices", methods=["GET"])
@@ -2189,7 +2254,10 @@ def _save_export(user_id, protocol_hash, job):
                          SET chat_id = EXCLUDED.chat_id, code = EXCLUDED.code, format = EXCLUDED.format,
                              warning = EXCLUDED.warning, protocol = EXCLUDED.protocol, finished = NOW()""",
                 (user_id, protocol_hash, job.get("chat_id"), encrypt_message(job["code"]), job.get("format"),
-                 job.get("warning"), encrypt_message(job["protocol"])), commit=True)
+                 job.get("warning"), encrypt_message(job["protocol"])))
+        from survey_results import record
+        record(conn, user_id, 'first_protocol_generated_at')
+        conn.commit()
     finally:
         conn.close()
 
@@ -2204,7 +2272,8 @@ def _saved_export(user_id, protocol_hash=None, chat_id=None):
     finally:
         conn.close()
     return row and {"state": "done", "code": decrypt_message(row["code"]), "format": row["format"], "warning": row["warning"],
-                    "chat_id": row["chat_id"], "protocol": decrypt_message(row["protocol"])}
+                    "chat_id": row["chat_id"], "protocol": decrypt_message(row["protocol"]),
+                    "download_url": f"/protocol/exports/{row['protocol_hash']}/download"}
 
 
 def _run_export(key, job, protocol, api_key, history, debug=False, device=None):
@@ -2271,11 +2340,13 @@ def export_protocol():
             job = _exports[key] = {"state": "running", "step": "Starting…", "chat_id": data.get("chat_id")}
             Thread(target=copy_context().run, args=(_run_export, key, job, protocol, api_key, history, debug, _chat_device(data, user_id)), name="export", daemon=True).start()
         reply = {k: v for k, v in (job or {"state": "none"}).items() if k != "protocol"}
+    if reply['state'] == 'done':
+        reply['download_url'] = f'/protocol/exports/{key[1]}/download'
     if reply["state"] != "done" and data.get("chat_id"):
         # The chat's last generated code, so the user can go back to its protocol.
         last = _saved_export(user_id, chat_id=data["chat_id"])
         if last:
-            reply["previous"] = {"protocol": last["protocol"], "code": last["code"]}
+            reply["previous"] = {"protocol": last["protocol"], "code": last["code"], "download_url":last['download_url']}
     return jsonify(reply)
 
 
@@ -2288,6 +2359,21 @@ def running_exports():
     with _exports_lock:
         chats = {job.get("chat_id") for (owner, _), job in _exports.items() if owner == user_id and job["state"] == "running"}
     return jsonify({"running": sorted(chat for chat in chats if chat)})
+
+
+@app.route('/protocol/exports/<protocol_hash>/download', methods=['GET'])
+def download_exported_protocol(protocol_hash):
+    user_id = session.get('user')
+    if not user_id:
+        return jsonify({'error':'Not logged in'}), 403
+    import re
+    if not re.fullmatch(r'[a-f0-9]{64}', protocol_hash):
+        return jsonify({'error':'Protocol not found'}), 404
+    job = _saved_export(user_id, protocol_hash)
+    if not job:
+        return jsonify({'error':'Protocol not found'}), 404
+    extension = {'python':'py', 'json':'json', 'csv':'csv', 'xml':'xml'}.get(job.get('format'), 'txt')
+    return _protocol_download(job['code'], f'protocol.{extension}')
 
 
 @app.route("/deck/restore", methods=["POST"])
