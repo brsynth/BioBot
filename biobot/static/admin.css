@@ -57,5 +57,7 @@
 .admin-survey-table dt {font-weight:600;margin-top:12px}
 .admin-survey-table dd {margin:4px 0 12px;white-space:pre-wrap}
 .admin-survey-table time {display:block;min-width:130px}
+.admin-survey-history > details {margin-left:12px;padding-left:10px;border-left:2px solid var(--border-color)}
+.admin-survey-task {max-height:7.5em;overflow-y:auto;white-space:pre-wrap;font-size:11px;opacity:.85}
 .admin-survey-code {max-width:340px;max-height:300px;overflow:auto;white-space:pre;font-size:11px;padding:12px;background:var(--bg-secondary)}
 @media(max-width:640px) {.admin-nav {flex-wrap:wrap}}

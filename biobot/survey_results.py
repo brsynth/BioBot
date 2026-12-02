@@ -118,4 +118,17 @@ def results(conn, form, kind='regular'):
                         'id':str(task['id']), 'text':task['task_text'], 'device':task['device_name'], 'assigned_at':stamp(task['assigned_at']),
                         'submitted_at':stamp(task['submitted_at']), 'active':task['active'],
                         'answers':task['answers'] or {}, 'has_script':bool(task['protocol_hash'])})
+        with conn.cursor(cursor_factory=RealDictCursor) as cursor:
+            cursor.execute('''SELECT h.id,h.task_id,h.user_id,h.submitted_at,h.answers,h.protocol_hash,
+                t.task_text,t.device_name,t.active,
+                ROW_NUMBER() OVER (PARTITION BY h.task_id ORDER BY h.submitted_at,h.id) AS version
+                FROM survey_task_submissions h JOIN survey_tasks t ON t.id=h.task_id
+                ORDER BY h.submitted_at DESC,h.id DESC''')
+            for entry in cursor.fetchall():
+                if entry['user_id'] in users:
+                    users[entry['user_id']].setdefault('submissions', []).append({
+                        'id':entry['id'], 'task_id':str(entry['task_id']), 'task_text':entry['task_text'],
+                        'device':entry['device_name'], 'task_active':entry['active'],
+                        'submitted_at':stamp(entry['submitted_at']), 'version':entry['version'],
+                        'answers':entry['answers'] or {}, 'has_script':bool(entry['protocol_hash'])})
     return {'users':list(users.values()), 'questions':questions, 'kind':kind, 'tracking_started_at':stamp(started)}

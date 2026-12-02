@@ -146,7 +146,7 @@ class SurveyResultsTests(unittest.TestCase):
             cursor.execute("SELECT code FROM survey_tasks WHERE user_id=2")
             self.assertTrue(cursor.fetchone()[0].startswith('gAAAA'))
 
-    def test_header_link_stays_for_incomplete_survey_then_hides_and_reset_preserves_history(self):
+    def test_header_link_stays_after_submission_and_reset_preserves_history(self):
         self.login(1)
         old_task=self.task()
         self.assertIn(b'id="header-survey-link"', self.client.get('/admin').data)
@@ -155,7 +155,10 @@ class SurveyResultsTests(unittest.TestCase):
         self.assertEqual(self.restart(old_task).location,'/survey')
         self.assertEqual(self.task(),old_task)  # Cannot discard an unfinished assignment.
         self.submit_survey(failed=True)
-        self.assertNotIn(b'id="header-survey-link"',self.client.get('/admin').data)
+        self.assertIn(b'id="header-survey-link"',self.client.get('/admin').data)
+        summary=self.client.get('/survey').data
+        self.assertIn(b'Start a new task',summary)
+        self.assertIn(b'Edit my answers',summary)
         self.assertIn(b'Start a new task',self.client.get('/survey?done=1').data)
         self.assertEqual(self.client.post('/survey/new',data={'task_id':old_task}).status_code,403)
         self.restart(old_task)
@@ -172,6 +175,26 @@ class SurveyResultsTests(unittest.TestCase):
         self.assertEqual(stale.location,'/survey')
         self.restart(old_task)  # A duplicate restart from another tab does not replace the new task.
         self.assertEqual(self.task(),new_task)
+
+    def test_editing_a_submitted_survey_records_every_version(self):
+        self.login(2)
+        task=self.task()
+        self.submit_survey(failed=True)
+        editing=self.client.get('/survey?page=4').data
+        self.assertIn(b'editing a survey you already submitted',editing)
+        self.assertIn(b'My feedback',editing)
+        final=self.survey_post(4,{'code_tested':'No','comments':'Edited feedback'})
+        self.assertEqual(final.location,'/survey?done=1')
+        self.assertEqual(self.task(),task)
+        self.restart(task)
+        self.submit_survey(failed=True)
+        user=next(row for row in self.client.get('/admin/survey').json['users'] if row['id']==2)
+        history=user['submissions']
+        self.assertEqual(len(history),3)
+        self.assertEqual([entry['version'] for entry in history],[1,2,1])
+        self.assertEqual(history[1]['answers']['comments'],'Edited feedback')
+        self.assertEqual(history[2]['answers']['comments'],'My feedback')
+        self.assertEqual({entry['task_id'] for entry in history[1:]},{task})
 
     def test_new_attempt_keeps_previous_script_snapshot_and_rejects_old_scripts(self):
         self.login(2)

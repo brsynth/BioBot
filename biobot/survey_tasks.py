@@ -24,7 +24,21 @@ def init_tables(cursor):
     );
     CREATE UNIQUE INDEX IF NOT EXISTS survey_tasks_active_user
         ON survey_tasks(user_id) WHERE active;
-    ALTER TABLE survey_tasks ADD COLUMN IF NOT EXISTS device_name TEXT''')
+    ALTER TABLE survey_tasks ADD COLUMN IF NOT EXISTS device_name TEXT;
+    CREATE TABLE IF NOT EXISTS survey_task_submissions (
+        id BIGSERIAL PRIMARY KEY,
+        task_id UUID NOT NULL REFERENCES survey_tasks(id) ON DELETE CASCADE,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        submitted_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+        answers JSONB NOT NULL, protocol_hash TEXT, chat_id TEXT, generated_at TIMESTAMPTZ,
+        format TEXT, protocol TEXT, code TEXT
+    );
+    CREATE INDEX IF NOT EXISTS survey_task_submissions_user ON survey_task_submissions(user_id, submitted_at);
+    -- Keep surveys filled before the history table existed (one version per submitted task).
+    INSERT INTO survey_task_submissions(task_id,user_id,submitted_at,answers,protocol_hash,chat_id,generated_at,format,protocol,code)
+        SELECT t.id,t.user_id,t.submitted_at,COALESCE(t.answers,'{}'::jsonb),t.protocol_hash,t.chat_id,t.generated_at,t.format,t.protocol,t.code
+        FROM survey_tasks t WHERE t.submitted_at IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM survey_task_submissions h WHERE h.task_id=t.id)''')
 
 
 def liquid_handlers(conn):
@@ -125,8 +139,13 @@ def assign(conn, user_id):
 
 
 def submit(conn, task, answers, run):
+    """Store the latest answers on the task and append every submission (first or edited) to the history."""
     run = run or {}
     with conn.cursor() as cursor:
+        cursor.execute('''INSERT INTO survey_task_submissions(task_id,user_id,answers,protocol_hash,chat_id,generated_at,format,protocol,code)
+            VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s)''', (str(task['id']), task['user_id'], json.dumps(answers),
+                run.get('protocol_hash'), run.get('chat_id'), run.get('finished'), run.get('format'),
+                run.get('protocol'), run.get('code')))
         cursor.execute('''UPDATE survey_tasks SET submitted_at=COALESCE(submitted_at,clock_timestamp()),
             answers=%s,protocol_hash=%s,chat_id=%s,generated_at=%s,format=%s,protocol=%s,code=%s
             WHERE id=%s''', (json.dumps(answers), run.get('protocol_hash'), run.get('chat_id'),

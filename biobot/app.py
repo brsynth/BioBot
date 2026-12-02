@@ -42,14 +42,8 @@ def versioned_assets():
 @app.context_processor
 def survey_header_context():
     def survey_pending():
-        if not session.get('user'):
-            return False
-        conn = get_db_connection()
-        try:
-            return not fetchone_dict(conn, '''SELECT 1 FROM survey_submissions
-                WHERE user_id=%s AND survey_kind='student' ''', (session['user'],))
-        finally:
-            conn.close()
+        # The link stays available after submission so answers can be edited or a new task started.
+        return bool(session.get('user'))
     return {'survey_pending': survey_pending}
 
 @app.before_request
@@ -580,7 +574,11 @@ def admin_survey_run(user_id):
     conn = get_db_connection()
     try:
         task_id = request.args.get('task')
-        if task_id:
+        submission_id = request.args.get('submission', type=int)
+        if submission_id:
+            row = fetchone_dict(conn, '''SELECT protocol,code,format,generated_at,chat_id
+                FROM survey_task_submissions WHERE user_id=%s AND id=%s AND protocol_hash IS NOT NULL''', (user_id,submission_id))
+        elif task_id:
             try:
                 task_id = str(uuid.UUID(task_id))
             except ValueError:
@@ -896,7 +894,8 @@ def survey(kind='student'):
         rows = fetchall_dict(conn, "SELECT question_id, answer FROM survey_responses WHERE user_id=%s AND survey_kind=%s", (user_id,kind))
         answers = {r["question_id"]: r["answer"] or "" for r in rows}
         reachable = next((p for p in range(1, len(pages) + 1) if incomplete(pages[p-1], answers)), len(pages) + 1)
-        if request.args.get("done"):
+        show_done = request.method == 'GET' and task['submitted_at'] and reachable > len(pages) and 'page' not in request.args
+        if request.args.get("done") or show_done:
             if reachable <= len(pages):
                 return redirect(f"{base}?page={reachable}")
             if not task['submitted_at']:
@@ -941,7 +940,7 @@ def survey(kind='student'):
         conn.close()
     return render_template("survey.html", form=form, current=pages[page - 1], page=page, n_pages=len(pages),
                            first=sum(len(p["questions"]) for p in pages[:page - 1]), answers=answers,
-                           task=task, run_choices=runs)
+                           task=task, run_choices=runs, editing=bool(task['submitted_at']))
 
 
 @app.route('/survey/new', methods=['POST'])
