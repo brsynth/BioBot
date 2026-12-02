@@ -67,6 +67,23 @@ function setup() {
 }
 const tick = () => new Promise(setImmediate);
 
+test('a completed workspace protocol can be saved before generating device code',async()=>{
+  const w=setup();await tick();
+  assert.equal(w.get('export-save').disabled,true);
+  w.state.code='existing protocol';
+  w.context.window.workspace.deckChanged({platform:'Robot XYZ'});
+  assert.equal(w.get('export-save').disabled,false);
+  assert.equal(w.get('export-copy').disabled,true);
+  w.state.pending=true;w.context.window.workspace.syncActions();
+  assert.equal(w.get('export-save').disabled,true);
+  w.state.pending=false;w.state.invalid=true;w.context.window.workspace.syncActions();
+  assert.equal(w.get('export-save').disabled,true);
+  w.state.invalid=false;w.context.isTyping=true;w.context.window.workspace.syncActions();
+  assert.equal(w.get('export-save').disabled,true);
+  w.context.isTyping=false;w.context.window.workspace.syncActions();
+  assert.equal(w.get('export-save').disabled,false);
+});
+
 test('device selection opens the visual deck and chat before a protocol is requested',async()=>{
   const w=setup();await tick();
   assert.equal(w.get('landing-question').textContent,'Which programmable device would you like to use?');

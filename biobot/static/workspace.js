@@ -363,7 +363,9 @@
     downloadButton.disabled = !protocol?.code || isTyping || exportRunning || protocol.invalid
       || (protocol.pending && !protocol.edited) || (exportReady && !protocol.edited);
     const stale = !exportCurrent || !!protocol?.edited || !protocol?.code || !!deviceRequest;  // nothing usable while a device opens
-    for (const id of ["export-copy", "export-save"]) { const icon = document.getElementById(id); if (icon) icon.disabled = stale; }
+    const copyCode = document.getElementById("export-copy"), saveProtocol = document.getElementById("export-save");
+    if (copyCode) copyCode.disabled = stale;
+    if (saveProtocol) saveProtocol.disabled = disabled || !!libraryProtocol || !!deviceRequest;
     document.getElementById("export-download")?.classList.toggle("is-disabled", stale);
     saveButton.hidden = !!libraryProtocol;
     for (const id of ["protocol-view-download", "protocol-view-copy"]) {
@@ -776,8 +778,9 @@
   function showDownload(code, current = true, downloadUrl = null) {
     exportCode = code;
     exportCurrent = !!code && current;
-    // Always shown; usable only once code matching the current protocol exists.
-    for (const icon of [exportCopy, exportSave]) if (icon) { icon.hidden = false; icon.disabled = !exportCurrent; }
+    // Saving keeps the workspace protocol; copying or downloading needs matching device code.
+    for (const icon of [exportCopy, exportSave]) if (icon) icon.hidden = false;
+    syncActions();
     exportLink?.classList.toggle("is-disabled", !exportCurrent);
     exportLink?.setAttribute("aria-disabled", String(!exportCurrent));
     if (!exportLink) return;
