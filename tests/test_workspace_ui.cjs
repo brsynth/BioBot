@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const source = fs.readFileSync(`${__dirname}/../biobot/static/workspace.js`, 'utf8');
+const warningSource = fs.readFileSync(`${__dirname}/../biobot/static/export_warning.js`, 'utf8');
 
 function setup() {
   class Element {
@@ -27,14 +28,15 @@ function setup() {
   const elements = new Map();
   const get = id => {if (!elements.has(id)) elements.set(id, new Element()); return elements.get(id);};
   const calls = [], state = {code:null, pending:false, layout:null};
-  let deviceResult, validationResult, workspaceResult = null, catalogResults = [];
+  let deviceResult, validationResult, workspaceResult = null, catalogResults = [], exportResult = {state:'none'};
   const saved = [], trashed = []; 
   const context = vm.createContext({
     document: {getElementById:get, body:get('body'), querySelector:selector=>selector==='.parameters-hint' ? null : get('logo'), createElement:()=>new Element(), createTextNode:text=>({textContent:text})},
     Option: function(text,value) {this.textContent = text; this.value = value;},
     window: {getWorkspaceProtocol:()=>state, showDeviceDeck:layout=>{state.layout = layout; context.window.workspace.deckChanged(layout);},
       parseDeckFromCode:async code=>{state.code = code; context.window.workspace.syncActions();}},
-    console, DOMException, AbortController, setTimeout:()=>1, clearTimeout(){}, localStorage:{setItem() {}}, navigator:{clipboard:{writeText:async code=>calls.push({copied:code})}},
+    console, DOMException, AbortController, setTimeout:()=>1, clearTimeout(){}, localStorage:{getItem:()=>null,setItem() {}}, navigator:{clipboard:{writeText:async code=>calls.push({copied:code})}},
+    FORMAT_CONFIG:{csv:{ext:'.csv'},text:{ext:'.txt'}},detectFormat:()=> 'text',
     userInputElem:get('input'), sendBtn:get('send'), chatHistoryElem:get('history'), currentChatId:null, isTyping:false,
     refreshChatList:async()=>[], selectChatListItem() {}, addMessage:()=>get('message'), alert:message=>{throw Error(message);}, confirm:()=>true,
     fetch:async(url, options={})=>{
@@ -42,6 +44,8 @@ function setup() {
       calls.push({url,data,method:options.method});
       let value;
       if (url.endsWith('/workspace')) value = options.method === 'PUT' ? {saved:true} : await workspaceResult;
+      else if (url === '/protocol/export') value = await exportResult;
+      else if (url === '/protocol/exports') value = {running_chats:[]};
       else if (url.startsWith('/devices/discovery/')) value = catalogResults.shift();
       else if (url === '/devices/catalog') value = {status:'pending',counts:{}};
       else if (url === '/devices') value = ['Robot XYZ'];
@@ -61,11 +65,61 @@ function setup() {
     },
   });
   context.createNewChat = async()=>{context.currentChatId = null; context.window.workspace.landing();};
-  vm.runInContext(source, context);
+  vm.runInContext(warningSource + '\n' + source, context);
   context.window.workspace.landing();
-  return {context, get, calls, state, saved, deferWorkspace:result=>workspaceResult=result, deferDevice:promise=>deviceResult=promise, deferValidation:promise=>validationResult=promise, deferCatalog:results=>catalogResults=results};
+  return {context, get, calls, state, saved, deferExport:result=>exportResult=result, deferWorkspace:result=>workspaceResult=result, deferDevice:promise=>deviceResult=promise, deferValidation:promise=>validationResult=promise, deferCatalog:results=>catalogResults=results};
 }
 const tick = () => new Promise(setImmediate);
+
+test('partial export opens an acknowledgement dialog and retains the original warning in the deck header',async()=>{
+  const w=setup();await tick();
+  w.context.currentChatId='chat-a';w.state.code='Current protocol';
+  const warning='Partial transfer list. Mixing must be added after every pair.';
+  w.deferExport({state:'done',code:'Source;Destination;Volume\nA1;A5;70',format:'csv',warning,download_url:'/protocol/exports/abc/download'});
+  w.context.window.workspace.deckChanged({platform:'Robot XYZ'});await tick();
+  assert.equal(w.get('export-warning-dialog').open,true);
+  assert.equal(w.get('export-warning-message').textContent,warning);
+  assert.match(w.get('export-download').download,/\.csv$/);
+  w.get('export-warning-close').events.click();
+  assert.equal(w.get('export-warning-dialog').open,false);
+  assert.equal(w.get('export-warning-icon').hidden,false);
+  assert.equal(w.get('export-warning-button').title,warning);
+  w.context.currentChatId='chat-b';w.state.code='Different protocol';w.deferExport({state:'none'});
+  w.context.window.workspace.deckChanged({platform:'Robot XYZ'});await tick();
+  assert.equal(w.get('export-warning-icon').hidden,true);
+});
+
+test('a failed export explains that no file exists and keeps its warning after acknowledgement',async()=>{
+  const w=setup();await tick();
+  w.context.currentChatId='chat-a';w.state.code='Current protocol';
+  w.deferExport({state:'error',error:'The native format is undocumented and no verified alternative import could be produced.'});
+  w.context.window.workspace.deckChanged({platform:'Robot XYZ'});await tick();
+  assert.equal(w.get('export-warning-dialog').open,true);
+  assert.equal(w.get('export-warning-title').textContent,'Code generation failed');
+  assert.match(w.get('export-warning-message').textContent,/No device file was generated/);
+  assert.match(w.get('export-warning-message').textContent,/no verified alternative/);
+  assert.equal(w.get('export-download').href,undefined);
+  assert.equal(w.get('export-copy').disabled,true);
+  assert.equal(w.get('protocol-download-btn').disabled,false);
+  w.get('export-warning-close').events.click();
+  assert.equal(w.get('export-warning-icon').hidden,false);
+  assert.match(w.get('export-warning-tooltip').textContent,/No device file was generated/);
+  assert.equal(w.state.code,'Current protocol');
+});
+
+test('a failed new export retains its failure warning when an older script exists',async()=>{
+  const w=setup();await tick();
+  w.context.currentChatId='chat-a';w.state.code='Revised protocol';
+  w.deferExport({state:'error',error:'No verified import route.',previous:{protocol:'Old protocol',
+    code:'Source,Destination,Volume\nA1,A2,50',format:'csv',warning:'Old file warning',download_url:'/old/download'}});
+  w.context.window.workspace.deckChanged({platform:'Robot XYZ'});await tick();
+  assert.equal(w.get('export-warning-title').textContent,'Code generation failed');
+  assert.match(w.get('export-warning-message').textContent,/No verified import route/);
+  assert.match(w.get('export-warning-message').textContent,/earlier file exists/);
+  assert.equal(w.get('export-copy').disabled,true);
+  assert.equal(w.get('export-revert').hidden,false);
+  assert.equal(w.state.code,'Revised protocol');
+});
 
 test('a completed workspace protocol can be saved before generating device code',async()=>{
   const w=setup();await tick();

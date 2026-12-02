@@ -29,3 +29,12 @@ test('saved protocol downloads request the owner-protected file route',()=>{
   events['protocol-view-download']();
   assert.equal(links[0].href,'/protocols/saved-id/download?filename=Study%20protocol.json');
 });
+
+test('partial semicolon-separated CSV downloads keep the exporter-declared format',()=>{
+  const link={hidden:true,classList:{toggle(){}},setAttribute(){},removeAttribute(name){delete this[name];}};
+  const context=vm.createContext({exportLink:link,exportCopy:{},exportSave:{},exportCode:null,exportCurrent:false,
+    protocolName:'Partial worklist',FORMAT_CONFIG:{csv:{ext:'.csv'},text:{ext:'.txt'}},detectFormat:()=> 'text',syncActions(){}});
+  vm.runInContext(source.slice(source.indexOf('  function showDownload('),source.indexOf('  downloadButton.addEventListener(')),context);
+  context.showDownload('Source;Destination;Volume\nA1;A5;70',true,'/protocol/exports/hash/download','csv');
+  assert.equal(link.download,'Partial worklist.csv');
+});

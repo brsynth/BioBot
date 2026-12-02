@@ -9,6 +9,7 @@
   const downloadButton = document.getElementById("protocol-download-btn");
   const actions = document.getElementById("protocol-actions");
   const notice = document.getElementById("protocol-notice");
+  const exportWarning = new window.ExportWarning();
   const chats = new Map();
   const chatDecks = new Map(), deckSaveTimers = new Map(), deckSaveQueues = new Map(), savedDeckVersions = new Map();
   let restoringDeck = false;
@@ -381,7 +382,10 @@
       clearTimeout(noticeTimer); notice.textContent = ""; noticeChat = currentChatId;
       if (kept) showNotice(kept, true);
     }
-    if (window.getWorkspaceProtocol?.()?.code !== exportChecked) pollExport(false, false);
+    if (window.getWorkspaceProtocol?.()?.code !== exportChecked || currentChatId !== exportCheckedChat) {
+      exportWarning.set(null,currentChatId);
+      pollExport(false, false);
+    }
     if (state && !libraryProtocol) window.floatingChat?.attach();
     if (state?.platform) {
       selectedDevice = state.platform;
@@ -750,12 +754,14 @@
     if (exportStep) { exportStep.hidden = !exportRunning; exportStep.textContent = exportRunning ? job.step || "" : ""; }
     syncActions();
   }
-  let exportTimer = null, exportChecked = null;
+  let exportTimer = null, exportChecked = null, exportCheckedChat = null;
   async function pollExport(start, deliver) {
     const workspace = window.getWorkspaceProtocol?.();
     const protocol = workspace?.code;
+    const chatId = currentChatId;
     clearTimeout(exportTimer);
     exportChecked = protocol;
+    exportCheckedChat = chatId;
     showDownload(null);
     showExportProgress(null);
     revertTo = null;
@@ -763,19 +769,34 @@
     if (!protocol || workspace.invalid) return;
     let job;
     try { job = await json("/protocol/export", post({protocol, chat_id: currentChatId, start, debug: debugLogs?.checked === true || localStorage.getItem("biobot-debug-logs") === "1"})); }
-    catch (error) { if (deliver) showNotice(`Code generation failed: ${error.message}`, true); return; }
-    if (window.getWorkspaceProtocol?.()?.code !== protocol) return;  // the user moved on; checked again on return
+    catch (error) {
+      if (currentChatId === chatId && deliver) exportWarning.set({title:'Code generation status unavailable',warning_key:'export-status-error',
+        warning:`Could not check code generation: ${error.message}\n\nGeneration may still be running. Reopen this chat to check its status.`},chatId);
+      return;
+    }
+    if (window.getWorkspaceProtocol?.()?.code !== protocol || currentChatId !== chatId) return;
     showExportProgress(job);
     if (start && job.state === "running") refreshExportingChats();
     if (job.state === "running") exportTimer = setTimeout(() => pollExport(false, true), 3000);
-    else if (job.state === "error" && deliver) showNotice(`Code generation failed: ${job.error}`, true);
-    else if (job.state === "done") { showDownload(job.code, true, job.download_url); if (deliver && job.warning) showNotice(job.warning, true); }
-    if (job.state !== "done" && job.previous) showDownload(job.previous.code, false, job.previous.download_url);
+    else if (job.state === "done") {
+      showDownload(job.code, true, job.download_url,job.format);
+    }
+    if (job.state !== "done" && job.previous) {
+      showDownload(job.previous.code, false, job.previous.download_url,job.previous.format);
+    }
+    if (job.state === 'none' && deliver) {  // a server restart drops running jobs
+      exportWarning.set({title:'Code generation interrupted',warning_key:'export-interrupted',
+        warning:'Code generation stopped before finishing, probably because the server restarted. Your protocol and deck have been kept. Please try again.'},chatId);
+    } else if (job.state === 'error') {
+      const previous = job.previous ? '\n\nAn earlier file exists for a previous protocol. Use the back arrow to return to that protocol.' : '';
+      exportWarning.set({title:'Code generation failed',warning_key:'failed-export',
+        warning:`No device file was generated for the current protocol. Your protocol and deck have been kept.\n\n${job.error || 'The export could not be completed.'}${previous}`},chatId);
+    } else exportWarning.set(job.state === 'done' ? job : null,chatId);
     revertTo = job.state !== "done" ? job.previous?.protocol || null : null;
     if (exportRevert) exportRevert.hidden = !revertTo;
   }
   // A ready file is offered as a link next to the Share icon.
-  function showDownload(code, current = true, downloadUrl = null) {
+  function showDownload(code, current = true, downloadUrl = null, formatHint = null) {
     exportCode = code;
     exportCurrent = !!code && current;
     // Saving keeps the workspace protocol; copying or downloading needs matching device code.
@@ -788,7 +809,7 @@
     exportLink.hidden = false;
     exportLink.removeAttribute("href");
     if (!code || !downloadUrl) return;
-    const format = FORMAT_CONFIG[detectFormat(code)] || FORMAT_CONFIG.text;
+    const format = FORMAT_CONFIG[formatHint || detectFormat(code)] || FORMAT_CONFIG.text;
     const name = (protocolName || "protocol").replace(/[\\/:*?"<>|]/g, "_");
     exportLink.download = name.endsWith(format.ext) ? name : name + format.ext;
     exportLink.href = `${downloadUrl}?filename=${encodeURIComponent(exportLink.download)}`;

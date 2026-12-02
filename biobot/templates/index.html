@@ -148,6 +148,7 @@
     <section id="documentation-preview" hidden><button id="documentation-back" type="button" class="workspace-button">Back to documents</button><h3 id="documentation-file-name"></h3><pre id="documentation-text"></pre></section>
   </dialog>
 
+  {% include "_export_warning.html" %}
   {% include "_account_dialogs.html" %}
 
   <footer class="funding-footer">{{ funding_acknowledgement() }}</footer>
@@ -156,6 +157,7 @@
   <script src="/static/questions_renderer.js"></script>
   <script src="{{ asset_url('deck_universal.js') }}"></script>
   <script src="{{ asset_url('floating_chat.js') }}"></script>
+  <script src="{{ asset_url('export_warning.js') }}"></script>
   <script src="{{ asset_url('workspace.js') }}"></script>
   <script src="{{ asset_url('landing_equipment.js') }}"></script>
   <script src="{{ asset_url('maintenance.js') }}"></script>

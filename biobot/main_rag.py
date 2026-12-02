@@ -118,7 +118,7 @@ def run_gpt(user_message, model=None):
     messages = [
         {
             "role": "system",
-            "content": "You are an expert assistant specialized in lab automation with every kind of programmable biology instrument. Generate full, clean and functional file for lab automation protocols. You assist the user, don't let him finish your job or fill something. Don't let anything empty, you should be sure that you completed anything no matter the file type or biology instrument."
+            "content": "You are an expert assistant specialized in programmable biology instruments. Produce the requested artifact using documented capabilities and formats. Never invent proprietary file serialization, hardware definitions, command syntax, or access to unavailable tools. State limitations honestly when the requested complete artifact cannot be produced. Never represent a partial result as a complete application."
         },
         {
             "role": "user",
@@ -221,7 +221,9 @@ RESPONSE FORMAT:
 - If the code is correct and would work: respond with exactly and only "PASS".
 - If there are issues: explain why
 
-Don't be strict and accurate. Minor issues are not failures. Focus on big issues that would prevent the code from working correctly on a real {handler_name} instrument. You PASS if the file has the minimal satisfied conditions."""
+Reject refusal prose, instructions masquerading as code, guessed proprietary formats, or claims to use an unavailable exporter/simulator.
+Check documented import compatibility and operational meaning. Minor presentation issues are not failures.
+Only return PASS when the requested file genuinely meets its stated scope."""
             },
             {
                 "role": "user",
@@ -233,7 +235,7 @@ Don't be strict and accurate. Minor issues are not failures. Focus on big issues
     review = response.output_text.strip()
     review = str(review)
 
-    if "pass" in review.lower():
+    if review.strip().upper() == 'PASS':
         return True, "PASS"
     else:
         # Extract the feedback (everything after "FAIL")
@@ -335,6 +337,11 @@ Query: {question}
             break
 
         last_code = code
+        if export_mode:
+            from partial_export import is_refusal
+            if is_refusal(code):
+                last_error = code
+                break
 
         print("STEP:Checking the generated code...", flush=True)
         time.sleep(1)
@@ -572,6 +579,8 @@ consolidated_query += (f"\n\nWrite the output in the {handler_config['name']}'s 
 # Export read-back checks liquid movements and general instrument operations.
 # A validated script is kept even if the read-back still differs; the difference is reported as a warning.
 source_protocol = protocol_lang.parse(user_query)
+difference = None
+partial = None
 for attempt in range(2):
     final_code, sources_used, file_refs, attempts, last_error, last_code = \
         run_query_and_fix(consolidated_query, chunks, chunk_sources, index, handler_config, search_query=search_query)
@@ -580,6 +589,32 @@ for attempt in range(2):
         break
     if attempt == 0:
         consolidated_query += f"\n\nA previous script did not reproduce the protocol: {difference}."
+if not final_code and source_protocol:
+    print('STEP:Preparing a supported partial export...',flush=True)
+    from partial_export import generate_partial_export
+    def fetch_source_text(url):
+        from doc_fetcher import fetch_page_content
+        import fitz
+        content, _, kind = fetch_page_content(url)
+        if kind == 'pdf':
+            with fitz.open(stream=content, filetype='pdf') as document:
+                return '\n'.join(page.get_text() for page in document)
+        return content if isinstance(content, str) else None
+    def ask_partial_json(prompt):
+        response = get_openai_client(user_api_key).with_options(timeout=120,max_retries=0).responses.create(
+            model=model_for('main'), tools=[{'type':'web_search'}],
+            input=[{'role':'system','content':'You prepare documented device-importable files. Partial exports are allowed only with complete and accurate limitations. Use official primary documentation; never invent unsupported formats. Return only the requested JSON object.'},
+                   {'role':'user','content':prompt}])
+        return json.loads(strip_code_fences(response.output_text))
+    try:
+        partial = generate_partial_export(source_protocol,handler_config['name'],
+            '\n\n'.join(sources_used),ask_partial_json,log,fetch_source_text)
+    except (ValueError,TypeError,KeyError) as error:
+        log('PARTIAL EXPORT UNAVAILABLE',str(error))
+    if partial:
+        final_code = partial['code']
+        difference = None
+        print('STEP:__WARNING__:' + json.dumps(partial['warning'],ensure_ascii=False),flush=True)
 log("OUTCOME", f"final code: {'yes' if final_code else 'no'}\nread-back difference: {difference or 'none'}\nlast error:\n{last_error}")
 if final_code:
     discard_log()
@@ -592,7 +627,9 @@ if final_code:
 
     # Priority 1: Check if the LLM wrapped the output in markdown fences (```format ... ```)
     fence_match = re.match(r'^```(\w+)\s*\n([\s\S]*?)```\s*$', content)
-    if fence_match:
+    if partial:
+        fmt = partial['format']
+    elif fence_match:
         fmt = fence_match.group(1).lower()
         content = fence_match.group(2).strip()
         # Normalize common aliases
@@ -618,8 +655,8 @@ else:
     print("STEP:Generation failed — preparing last attempt for review...", flush=True)
     time.sleep(2)
     fail_msg = (
-        "I wasn't able to generate a fully functional script after several attempts. "
-        f"Validation kept failing: …{(last_error or 'no details').strip()[-800:]} "
-        "Here is the latest version of the script I generated — it may need some manual adjustments:"
+        "No device file was generated. BioBot could not verify a complete native application "
+        "or a supported partial import for this device. Your protocol and deck have been kept.\n\n"
+        f"Export details: {(last_error or 'The generated file did not pass validation.').strip()[-800:]}"
     )
     print("FAILED_CODE:" + fail_msg + "___CODE_SEP___" + (last_code or "# No code was generated."), flush=True)

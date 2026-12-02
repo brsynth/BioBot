@@ -2453,7 +2453,13 @@ def _run_export(key, job, protocol, api_key, history, debug=False, device=None):
             if not chunk.startswith(RAG_STATUS_PREFIX):
                 chunks.append(chunk)
             elif chunk[len(RAG_STATUS_PREFIX):].startswith("__WARNING__:"):
-                job["warning"] = chunk[len(RAG_STATUS_PREFIX) + len("__WARNING__:"):].strip()
+                warning = chunk[len(RAG_STATUS_PREFIX) + len("__WARNING__:"):].strip()
+                if warning.startswith('"'):
+                    try:
+                        warning = json.loads(warning)
+                    except ValueError:
+                        pass
+                job['warning'] = '\n\n'.join(filter(None,[job.get('warning'),warning]))
             elif not chunk[len(RAG_STATUS_PREFIX):].startswith("__"):
                 job["step"] = chunk[len(RAG_STATUS_PREFIX):].strip()  # progress shown next to the spinner
         output = "".join(chunks)
@@ -2464,6 +2470,9 @@ def _run_export(key, job, protocol, api_key, history, debug=False, device=None):
             message, _, code = code[len(FAILED_CODE_MARKER):].partition("___CODE_SEP___")
             job = {"state": "error", "error": message.strip(), "code": code.strip(), "format": fmt}
         else:
+            from partial_export import is_refusal
+            if not code.strip() or is_refusal(code):
+                raise ValueError('The exporter did not return a usable device file.')
             job = {"state": "done", "code": code.strip(), "format": fmt, "warning": job.get("warning"),
                    "chat_id": job.get("chat_id"), "protocol": protocol}
             _save_export(key[0], key[1], job)
@@ -2496,6 +2505,12 @@ def export_protocol():
     key = (user_id, _protocol_hash(protocol))
     with _exports_lock:
         job = _exports.get(key)
+    if job is not None and job['state'] == 'done' and not _saved_export(user_id,key[1]):
+        # A generated artifact can be reset independently of its source protocol.
+        with _exports_lock:
+            if _exports.get(key) is job:
+                _exports.pop(key,None)
+        job = None
     if job is None and (saved := _saved_export(user_id, key[1])):
         with _exports_lock:
             job = _exports.setdefault(key, saved)
@@ -2515,7 +2530,8 @@ def export_protocol():
         # The chat's last generated code, so the user can go back to its protocol.
         last = _saved_export(user_id, chat_id=data["chat_id"])
         if last:
-            reply["previous"] = {"protocol": last["protocol"], "code": last["code"], "download_url":last['download_url']}
+            reply["previous"] = {"protocol": last["protocol"], "code": last["code"], "format":last['format'],
+                                 "download_url":last['download_url']}
     return jsonify(reply)
 
 
@@ -2655,6 +2671,7 @@ def deck_catalog():
         return jsonify(catalog)
     except Exception as e:
         return jsonify({"error": f"Catalog error: {str(e)}"}), 400
+
 
 
 def _feedback_handler(code, chat_id, user_id):
