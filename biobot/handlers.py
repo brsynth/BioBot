@@ -1,5 +1,8 @@
 """Discover platform settings on demand; a fresh install has no robot registry."""
+from api_budget import shared_setup
 import json
+import fcntl
+import tempfile
 import os
 import re
 import shutil
@@ -7,7 +10,9 @@ import subprocess
 import sys
 from pathlib import Path
 from openai import OpenAI
-from config import biobot_model, light_functions_model
+from api_budget import metered_openai
+OpenAI = metered_openai(OpenAI)
+from model_settings import model_for
 
 
 _DEBUG = os.environ.get("HANDLERS_DEBUG", "").lower() in ("1", "true", "yes")
@@ -35,24 +40,34 @@ def load_handlers_config():
         return {}
 
 
-def _save_handlers(handlers):
-    """Persist handlers dict to handlers.json, creating data/ dir if needed."""
+def _save_handlers(handlers, replace=False):
+    """Atomically save profiles, merging by default; replacement is reserved for catalog reset."""
+    temporary = None
     try:
         HANDLERS_CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
-        with open(HANDLERS_CONFIG_PATH, "w") as f:
-            json.dump(handlers, f, indent=4)
-        _log(f"[handlers] Saved {len(handlers)} handler(s) to {HANDLERS_CONFIG_PATH}")
+        with open(str(HANDLERS_CONFIG_PATH) + ".lock", "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            current = {} if replace else load_handlers_config()
+            for identifier, profile in handlers.items():
+                current[identifier] = {**current.get(identifier, {}), **profile}
+            with tempfile.NamedTemporaryFile(mode="w", dir=HANDLERS_CONFIG_PATH.parent, delete=False) as file:
+                temporary = file.name
+                json.dump(current, file, indent=4)
+            os.replace(temporary, HANDLERS_CONFIG_PATH)
         return True
     except Exception as e:
-        # Save failures are important — always show them
         print(f"STEP:WARNING — Could not save handlers.json: {e}", flush=True)
         return False
+    finally:
+        if temporary and os.path.exists(temporary):
+            os.unlink(temporary)
+
 
 
 def _find_tool(tool_name):
     """
     Find a CLI tool by name. Checks PATH first, then Python's own bin directory
-    (where pip installs console_scripts like opentrons_simulate).
+    (where pip installs console entry points).
     Returns the full path if found, None otherwise.
     """
     import sys
@@ -93,7 +108,7 @@ def _test_tool(tool_path):
 
 
 def _pip_install(pip_spec, timeout=300):
-    """Run pip install for a given spec (e.g. 'opentrons==9.0.0'). Returns (success, stderr)."""
+    """Run pip install for a discovered package specification. Returns (success, stderr)."""
     try:
         result = subprocess.run(
             [sys.executable, "-m", "pip", "install", pip_spec, "--break-system-packages", "-q"],
@@ -110,15 +125,13 @@ def _ask_llm_pip_info(client, tool_name):
     """Ask LLM for pip package name AND a known-good version for a CLI tool."""
     try:
         response = client.responses.create(
-            model=light_functions_model,
+            model=model_for("light"),
             input=[
                 {
                     "role": "system",
                     "content": "You are an expert in Python packaging and lab automation. "
                                "Given a CLI tool name, return ONLY valid JSON with two fields:\n"
                                '{"pip_package": "exact pip package name", "pip_version": "latest known stable version that works"}\n'
-                               "For example, for 'opentrons_simulate': "
-                               '{"pip_package": "opentrons", "pip_version": "9.0.0"}\n'
                                "Return ONLY the JSON. If you don't know the package, return: "
                                '{"pip_package": "unknown", "pip_version": null}'
                 },
@@ -286,14 +299,13 @@ def _discover_simulate_tool(cfg, client):
     _log(f"[handlers] No simulate_tool for '{handler_name}' — one-time LLM lookup...")
     try:
         response = client.responses.create(
-            model=light_functions_model,
+            model=model_for("light"),
             input=[
                 {
                     "role": "system",
-                    "content": "You are an expert in lab automation. Given a liquid handling platform name, "
+                    "content": "You are an expert in lab automation. Given a programmable biology platform name, "
                                "return ONLY the exact CLI command name (single word, no arguments) that can "
-                               "simulate/validate protocols for this platform. For example, Opentrons uses "
-                               "'opentrons_simulate'. If no well-known official simulation tool exists, "
+                               "simulate/validate protocols for this platform. If no well-known official simulation tool exists, "
                                "return exactly: none"
                 },
                 {
@@ -319,9 +331,30 @@ def get_openai_client(api_key):
     return OpenAI(api_key=api_key)
 
 
+def _discover_protocol_format(cfg, client):
+    """Enrich older learned profiles once, without device-specific migrations."""
+    if cfg.get("output_format") and cfg.get("file_extension"):
+        return False
+    response = client.responses.create(model=model_for("light"), input=[
+        {"role": "system", "content": 'Return ONLY JSON with output_format (a lowercase language/format identifier) and file_extension (including its dot) for the documented protocol files of the specified device. Use text and .txt when unknown. Do not assume a programming language.'},
+        {"role": "user", "content": f"Device: {cfg['name']}\nKnown output type: {cfg.get('output_type', 'unknown')}"},
+    ])
+    try:
+        data = json.loads(_clean_discovery_json(response.output_text))
+    except ValueError:
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    format_name, extension = data.get("output_format"), data.get("file_extension")
+    cfg["output_format"] = format_name if isinstance(format_name, str) and re.fullmatch(r"[a-z0-9_+-]{1,32}", format_name) else "text"
+    cfg["file_extension"] = extension if isinstance(extension, str) and re.fullmatch(r"\.[a-zA-Z0-9]{1,16}", extension) else ".txt"
+    return True
+
+
+@shared_setup()
 def detect_handler(query, history, api_key):
     """
-    Detect which liquid handler the user is referring to using LLM classification.
+    Detect which programmable biology device the user is referring to using LLM classification.
     If the handler isn't in handlers.json, creates a dynamic entry via LLM discovery.
     On every call, re-checks whether the simulation tool is installed (no LLM needed).
     """
@@ -346,20 +379,20 @@ def detect_handler(query, history, api_key):
         known_list = "  (none configured)"
 
     response = client.responses.create(
-        model=biobot_model,
+        model=model_for("main"),
         input=[
             {
                 "role": "system",
-                "content": f"""You are an expert in lab automation and liquid handling robots.
+                "content": f"""You are an expert in lab automation and programmable biology instruments.
 
-Your task: identify which liquid handling PLATFORM (robot/instrument) the user is requesting a protocol for.
+Your task: identify which programmable biology PLATFORM (robot/instrument) the user is requesting a protocol for.
 
 Here are the platforms already configured in our system:
 {known_list}
 
 INSTRUCTIONS:
 1. Read the user's latest message AND the conversation history carefully.
-2. Identify the liquid handling platform they are referring to.
+2. Identify the programmable biology platform they are referring to.
 3. If the platform matches one already configured, return its exact ID (the text in quotes above).
 4. If the platform is NOT in the list above, return a new short lowercase ID for it. Use only lowercase letters, digits and underscores, identifying the specific instrument model when available.
 5. If the user does NOT mention or imply any specific platform anywhere in the conversation, return "unknown".
@@ -382,14 +415,16 @@ Return ONLY the platform ID. One word, lowercase, no quotes, no explanation."""
 
     # ── Known handler ──────────────────────────────────────────────
     if detected in available_ids:
+        detected = handlers[detected].get("canonical_device_id",detected)
         cfg = handlers[detected]
+        original = dict(cfg)
         _log(f"[handlers] Known handler '{detected}' — strategy={cfg.get('validation_strategy')}, "
              f"simulate_tool={cfg.get('simulate_tool')}, simulate_cmd={cfg.get('simulate_cmd')}")
 
         # One-time migration: if we have no simulate_tool info at all, ask LLM once
-        needs_save = False
+        needs_save = _discover_protocol_format(cfg, client)
         if not cfg.get("simulate_tool") and not cfg.get("simulate_cmd"):
-            needs_save = _discover_simulate_tool(cfg, client)
+            needs_save = _discover_simulate_tool(cfg, client) or needs_save
 
         # Quick local check: did the simulation tool get installed/removed since last run?
         needs_save = _refresh_simulation_status(cfg) or needs_save
@@ -405,7 +440,7 @@ Return ONLY the platform ID. One word, lowercase, no quotes, no explanation."""
                 needs_save = True
 
         if needs_save:
-            _save_handlers(handlers)
+            _save_handlers({detected: {key: value for key, value in cfg.items() if key not in original or original[key] != value}})
 
         # Show the user what validation setup is active
         strategy = cfg.get("validation_strategy", "llm_review")
@@ -427,7 +462,7 @@ Return ONLY the platform ID. One word, lowercase, no quotes, no explanation."""
     _log(f"[handlers] New platform '{detected}' — running LLM discovery...")
 
     discovery_response = client.responses.create(
-        model=light_functions_model,
+        model=model_for("light"),
         input=[
             {
                 "role": "system",
@@ -438,14 +473,16 @@ Return ONLY the platform ID. One word, lowercase, no quotes, no explanation."""
   "simulate_tool": "CLI command that can simulate/validate a protocol for this platform, or null if none exists",
   "pip_package": "The pip package name that provides the simulation tool, or null if none",
   "pip_version": "A known stable version of the pip package where the CLI tool works reliably, or null if unsure",
-  "output_type": "The typical file format the platform uses: 'script' for Python, 'csv' for CSV picklists, 'hsl' for Hamilton HSL, 'file' for other",
+  "output_type": "The documented protocol file format or language used by this platform",
+  "output_format": "The corresponding lowercase language/format identifier, or text if unknown",
+  "file_extension": "The documented filename extension including the dot, or .txt if unknown",
   "keywords": ["keyword1", "keyword2"]
 }
 
 RULES:
-- simulate_tool: the EXACT CLI command name (just the binary, no arguments). For example, Opentrons OT-2 and Flex use "opentrons_simulate". Only include well-known, official simulation tools. If unsure or none exists, use null.
-- pip_package: the pip package that installs the simulation tool. For example, "opentrons_simulate" comes from pip package "opentrons". If unsure or none, use null.
-- pip_version: a known stable version where the simulate_tool works. For example, opentrons 9.0.0 is stable. Newer versions may have dependency issues. Use null if unsure.
+- simulate_tool: the EXACT CLI command name (just the binary, no arguments). Derive it from the specified platform's official documentation. If unsure or none exists, use null.
+- pip_package: the documented pip package that installs the simulation tool. If unsure or none, use null.
+- pip_version: a documented stable version where the simulate_tool works. Use null if unsure; never assume one device's version applies to another.
 - keywords: 2-4 search terms useful for finding documentation for this platform.
 - Return ONLY the JSON. No markdown, no explanation."""
             },
@@ -462,9 +499,9 @@ RULES:
         disco = {}
 
     handler_name = disco.get("name") or detected.replace("_", " ").title()
-    simulate_tool = disco.get("simulate_tool")  # e.g. "opentrons_simulate" or None
-    pip_package = disco.get("pip_package")       # e.g. "opentrons" or None
-    pip_version = disco.get("pip_version")       # e.g. "9.0.0" or None
+    simulate_tool = disco.get("simulate_tool")
+    pip_package = disco.get("pip_package")
+    pip_version = disco.get("pip_version")
 
     print(f"STEP:Detected new platform: {handler_name} (not in config — will search for docs)...", flush=True)
     if simulate_tool:
@@ -482,6 +519,8 @@ RULES:
         "simulate_cmd": None,
         "validation_strategy": "llm_review",
         "output_type": disco.get("output_type", "file"),
+        "output_format": disco.get("output_format", "text"),
+        "file_extension": disco.get("file_extension", ".txt"),
         "keywords": disco.get("keywords", [detected])
     }
 
@@ -503,7 +542,7 @@ RULES:
 
     handlers[detected] = new_cfg
 
-    _save_handlers(handlers)
+    _save_handlers({detected: new_cfg})
     print(f"STEP:Added {handler_name} to handlers config (strategy={new_cfg['validation_strategy']})", flush=True)
 
     return detected, handlers

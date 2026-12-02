@@ -1,0 +1,38 @@
+{
+  "title": "BioBot survey",
+  "intro": "Complete your assigned task in your own BioBot account, then tell us about your experience. Your task and answers are saved together. If generation fails, you can still describe your attempt.",
+  "pages": [
+    {
+      "title": "Your attempt",
+      "questions": [
+        {"id":"task_request","type":"text","text":"Explain the expected result of your assigned task in your own words. Include the final volume per destination and the total volume used from each source."},
+        {"id":"attempt_outcome","type":"choice","text":"What happened during your attempt?","options":["Generated a device script","Tried, but could not generate a device script"]},
+        {"id":"protocol_run","type":"protocol_run","text":"Select the script you generated in your own BioBot account.","unless":{"attempt_outcome":"Tried, but could not generate a device script"}}
+      ]
+    },
+    {
+      "title": "Reviewing your attempt",
+      "questions": [
+        {"id":"checks","type":"text","text":"Describe one check you made against the requested result. Include the relevant operations, quantities or device settings from your protocol.","unless":{"attempt_outcome":"Tried, but could not generate a device script"}},
+        {"id":"revisions","type":"text","text":"What did you change after BioBot's first response, and why? Write “None” if you made no changes.","unless":{"attempt_outcome":"Tried, but could not generate a device script"}},
+        {"id":"failure_details","type":"text","text":"What did you try, and what stopped you? Describe the error or unexpected behaviour and any corrections you attempted.","unless":{"attempt_outcome":"Generated a device script"}}
+      ]
+    },
+    {
+      "title": "Using BioBot",
+      "questions": [
+        {"id":"ease","type":"scale","text":"BioBot was easy to use.","min":1,"max":5,"labels":["Strongly disagree","Strongly agree"]},
+        {"id":"trust","type":"scale","text":"I would run the generated protocol on a real device after reviewing it.","min":1,"max":5,"labels":["Strongly disagree","Strongly agree"],"unless":{"attempt_outcome":"Tried, but could not generate a device script"}},
+        {"id":"features","type":"multi","text":"Which features did you use?","options":["Chat","Deck editing","Simulation playback","Code export"]}
+      ]
+    },
+    {
+      "title": "Testing and feedback",
+      "questions": [
+        {"id":"code_tested","type":"choice","text":"Did you test the generated script?","options":["Yes, on the real device","Yes, in the device's simulator or software only","No"],"unless":{"attempt_outcome":"Tried, but could not generate a device script"}},
+        {"id":"code_result","type":"choice","text":"If you tested it, what was the result?","options":["Ran as expected","Ran after minor manual edits","Ran but did the wrong thing","Did not run (error)"],"unless":{"attempt_outcome":"Tried, but could not generate a device script","code_tested":"No"}},
+        {"id":"comments","type":"text","text":"Any comments or suggestions?","optional":true}
+      ]
+    }
+  ]
+}

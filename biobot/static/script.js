@@ -10,7 +10,60 @@ const newChatBtn = document.getElementById("new-chat");
 
 let currentChatId = null;
 let isTyping = false;
+let showingTrash = false;
+let chatRequestController = null;
+let chatRequestDone = Promise.resolve();
+const chatJobs = new Map();
+let chatLoadVersion = 0;
 let autoScrollEnabled = true;
+
+window.syncChatActivity = syncChatActivity;
+document.addEventListener("visibilitychange", () => syncChatActivity());
+function syncChatActivity() {
+  const job = chatJobs.get(currentChatId);
+  isTyping = job?.status === "running";
+  chatRequestController = isTyping ? job.controller : null;
+  chatRequestDone = isTyping ? job.done : Promise.resolve();
+  sendBtn.disabled = isTyping;
+  const stopBtn = document.getElementById("stop-btn");
+  if (stopBtn) {
+    stopBtn.hidden = !isTyping;
+    stopBtn.disabled = !!job?.stopping;
+    stopBtn.title = job?.stopping ? 'Stopping…' : 'Stop';
+    stopBtn.setAttribute('aria-label',stopBtn.title);
+  }
+  window.workspace?.syncActions();
+  const visible = document.visibilityState !== "hidden"
+    && !document.body?.classList.contains?.("landing") && !window.workspace?.readOnly
+    && !document.getElementById("chat-panel")?.classList.contains?.("chat-collapsed");
+  if (visible && job && ["done", "error"].includes(job.status) && !job.seen) {
+    job.seen = true;
+    fetch(`/chat/${currentChatId}/read`, {method:"POST"}).catch(console.error);
+  }
+  const history = syncChatActivity.history || new Map([...chatListElem.children].map(row=>[row.dataset.chatId,{status:row.dataset.runStatus}]));
+  let unread = 0;
+  for (const [id, saved] of history) {
+    const activity = chatJobs.get(id) || saved;
+    if (["done", "error"].includes(activity.status) && !activity.seen && !(visible && id === currentChatId)) unread++;
+  }
+  const badge = document.getElementById("history-unread-count");
+  if (badge) {badge.hidden = !unread; badge.textContent = unread > 99 ? "99+" : String(unread);}
+  const label = unread ? `History and saved protocols, ${unread} unread ${unread === 1 ? "result" : "results"}` : "History and saved protocols";
+  document.getElementById("sidebar-toggle")?.setAttribute("aria-label", label);
+  document.getElementById("sidebar-toggle")?.setAttribute("title", label);
+  for (const row of chatListElem.children) {
+    row.querySelector(".chat-status")?.remove();
+    let activity = chatJobs.get(row.dataset.chatId) || {status:row.dataset.runStatus};
+    if (activity?.status !== "running" && window.exportingChats?.has(row.dataset.chatId)) activity = {status:"exporting"};
+    if (!activity?.status || activity.status === "read" || activity.seen) continue;
+    const dot = document.createElement("span");
+    dot.className = `chat-status ${activity.status}`;
+    const label = {running:"In progress", done:"Finished", error:"An issue occurred", exporting:"Generating code"}[activity.status];
+    dot.title = label; dot.setAttribute("role", "img"); dot.setAttribute("aria-label", label);
+    row.prepend(dot);
+  }
+}
+
 
 // --- Auto-scroll detection ---
 // Instead of trying to distinguish programmatic vs user scroll events
@@ -100,19 +153,43 @@ const sidebarToggle = document.getElementById("sidebar-toggle");
 function openSidebar() {
   sidebar.classList.add("open");
   sidebarOverlay.classList.add("active");
+  sidebarToggle?.setAttribute("aria-expanded", "true");
 }
 
 function closeSidebar() {
   sidebar.classList.remove("open");
   sidebarOverlay.classList.remove("active");
+  sidebarToggle?.setAttribute("aria-expanded", "false");
 }
 
 if (sidebarToggle) {
-  sidebarToggle.addEventListener("click", openSidebar);
+  sidebarToggle.addEventListener("click", () => sidebar.classList.contains("open") ? closeSidebar() : openSidebar());
 }
 if (sidebarOverlay) {
   sidebarOverlay.addEventListener("click", closeSidebar);
 }
+
+document.addEventListener("keydown", event => {
+  if (event.key === "Escape" && sidebar.classList.contains("open")) {
+    closeSidebar();
+    sidebarToggle?.focus();
+  }
+});
+
+const sidebarCollapseBtn = document.getElementById("sidebar-collapse-btn");
+function setSidebarCollapsed(collapsed) {
+  sidebar.classList.toggle("collapsed", collapsed);
+  const label = collapsed ? "Expand sidebar" : "Collapse sidebar";
+  sidebarCollapseBtn?.setAttribute("aria-expanded", String(!collapsed));
+  sidebarCollapseBtn?.setAttribute("aria-label", label);
+  if (sidebarCollapseBtn) sidebarCollapseBtn.title = label;
+}
+try { setSidebarCollapsed(localStorage.getItem("biobot-sidebar-collapsed") === "true"); } catch (_) {}
+sidebarCollapseBtn?.addEventListener("click", () => {
+  const collapsed = !sidebar.classList.contains("collapsed");
+  setSidebarCollapsed(collapsed);
+  try { localStorage.setItem("biobot-sidebar-collapsed", String(collapsed)); } catch (_) {}
+});
 
 // --- Escape HTML ---
 // Fix invalid JSON from LLMs (trailing commas before ] or })
@@ -153,7 +230,7 @@ function detectFormat(content) {
 
   // Priority 2: shebang
   const firstLine = trimmed.split("\n")[0];
-  if (firstLine.startsWith("#!/")) return "python";
+  if (/^#!.*\bpython[\d.]*\b/.test(firstLine)) return "python";
 
   // Priority 3: non-Python structured formats
   if (trimmed.startsWith("{") || trimmed.startsWith("[")) return "json";
@@ -173,11 +250,8 @@ function detectFormat(content) {
     if (/^(import |from \S+ import )/.test(line)) { score += 3; continue; }
     if (/^(def |class )\w/.test(line)) { score += 3; continue; }
 
-    // Domain-specific Opentrons keywords (+4)
-    if (/\b(opentrons|protocol_api|ProtocolContext|load_labware|load_instrument|pick_up_tip|drop_tip|aspirate|dispense|load_liquid|define_liquid)\b/.test(line)) { score += 4; continue; }
-
-    // Metadata / requirements dict (+2)
-    if (/^(metadata|requirements)\s*=\s*\{/.test(line)) { score += 2; continue; }
+    // Dictionary assignment (+2), independent of application/API identifiers.
+    if (/^[A-Za-z_]\w*\s*=\s*\{/.test(line)) { score += 2; continue; }
 
     // Control flow (+1)
     if (/^(if |elif |else:|for |while |try:|except |with |return |raise )/.test(line)) { score += 1; continue; }
@@ -207,8 +281,17 @@ function detectFormat(content) {
   return "text";
 }
 
+// Chat keeps a reference to the file; its contents are shown only below the deck.
+function buildDeckLink(code) {
+  const link = document.createElement("span");
+  link.className = "protocol-deck-link";
+  link.hidden = true;
+  link._protocolCode = code;
+  return link;
+}
+
 // --- Build a styled code block with copy + download buttons ---
-function buildCodeBlock(code, format = "python") {
+function buildCodeBlock(code, format = "text") {
   const config = FORMAT_CONFIG[format] || FORMAT_CONFIG.text;
 
   const wrapper = document.createElement("div");
@@ -318,10 +401,12 @@ function buildCodeBlock(code, format = "python") {
 
   // Render line-by-line so deck animation can highlight individual lines
   const lines = code.split("\n");
+  const previewLines = 8;
   for (let i = 0; i < lines.length; i++) {
     const lineDiv = document.createElement("div");
     lineDiv.className = "code-line";
     lineDiv.dataset.line = i + 1;
+    lineDiv.hidden = i >= previewLines;
 
     const lineNum = document.createElement("span");
     lineNum.className = "code-line-num";
@@ -340,15 +425,31 @@ function buildCodeBlock(code, format = "python") {
 
   wrapper.appendChild(toolbar);
   wrapper.appendChild(pre);
+  if (lines.length > previewLines) {
+    const toggle = document.createElement("button");
+    toggle.className = "code-action-btn code-preview-toggle";
+    toggle.type = "button";
+    toggle.textContent = `Show full file · ${lines.length} lines`;
+    toggle.setAttribute("aria-expanded", "false");
+    toggle.addEventListener("click", () => {
+      const expanded = toggle.getAttribute("aria-expanded") !== "true";
+      codeElem.querySelectorAll(".code-line").forEach((line, index) => {
+        line.hidden = !expanded && index >= previewLines;
+      });
+      toggle.setAttribute("aria-expanded", String(expanded));
+      toggle.textContent = expanded ? "Collapse file" : `Show full file · ${lines.length} lines`;
+    });
+    wrapper.appendChild(toggle);
+  }
   return wrapper;
 }
 
 // --- Create a message element ---
-function addMessage(text, sender, messageId = null) {
+function addMessage(text, sender, messageId = null, target = chatHistoryElem) {
   const div = document.createElement("div");
   div.className = `chat-message ${sender === "user" ? "chat-user" : "chat-bot"}`;
-  chatHistoryElem.appendChild(div);
-  scrollToBottom();
+  target.appendChild(div);
+  if (target.isConnected) scrollToBottom();
 
   if (sender === "user") {
     renderUserMessage(div, text, messageId);
@@ -364,9 +465,12 @@ function addMessage(text, sender, messageId = null) {
 // --- Edit a saved prompt and regenerate its continuation ---
 function renderUserMessage(div, text, messageId) {
   div.replaceChildren();
+  const questionnaireAnswers = text.startsWith("[PROTOCOL_PARAMS]");
+  div.classList.toggle("hidden", questionnaireAnswers);
+  if (questionnaireAnswers) return; // Already shown in the questionnaire summary.
   const content = document.createElement("div");
   content.className = "user-message-content";
-  content.textContent = text.replace(/^\[PROTOCOL_PARAMS\]\n?/, "");
+  content.textContent = text;
   div.appendChild(content);
   if (!messageId) return;
 
@@ -450,82 +554,53 @@ function renderUserMessage(div, text, messageId) {
 // --- Append chunk to bot message (handles code blocks) ---
 function appendChunkToBotMessage(div, chunk) {
   div._buffer += chunk;
-
-  // Capture the language tag from markdown fences: ```python, ```csv, ```json, etc.
-  const codeBlockRegex = /```(\w*)\s*\n([\s\S]*?)```/g;
-  let lastIndex = 0;
-  let match;
-  const fragments = [];
-
-  while ((match = codeBlockRegex.exec(div._buffer)) !== null) {
-    const before = div._buffer.slice(lastIndex, match.index);
-    if (before) fragments.push({ type: "text", content: before });
-    fragments.push({ type: "code", content: match[2], format: match[1] || "text" });
-    lastIndex = codeBlockRegex.lastIndex;
-  }
-
-  const remaining = div._buffer.slice(lastIndex);
-  div._buffer = remaining;
-
-  for (const frag of fragments) {
-    if (frag.type === "text") {
-      div.innerHTML += escapeHtml(frag.content).replace(/\n/g, "<br>");
-    } else if (frag.type === "code") {
-      div.appendChild(buildCodeBlock(frag.content, frag.format));
+  while (div._buffer) {
+    const start = div._buffer.indexOf("```");
+    if (start < 0) {
+      // A network read may end partway through the opening fence.
+      const trailing = div._buffer.match(/`{1,2}$/)?.[0] || "";
+      const text = div._buffer.slice(0, div._buffer.length - trailing.length);
+      if (text) div.appendChild(document.createTextNode(text));
+      div._buffer = trailing;
+      break;
     }
+    if (start > 0) {
+      div.appendChild(document.createTextNode(div._buffer.slice(0, start)));
+      div._buffer = div._buffer.slice(start);
+    }
+    const header = div._buffer.indexOf("\n");
+    if (header < 0) break;
+    const end = div._buffer.indexOf("```", header + 1);
+    if (end < 0) break;
+    div.appendChild(buildDeckLink(div._buffer.slice(header + 1, end)));
+    div._buffer = div._buffer.slice(end + 3);
   }
 
-  if (div._buffer && !div._buffer.startsWith("```")) {
-    div.innerHTML += escapeHtml(div._buffer).replace(/\n/g, "<br>");
-    div._buffer = "";
-  }
-
-  scrollToBottom();
+  if (div.isConnected) scrollToBottom();
 }
 
-// --- Load chat history ---
-async function loadChatHistory(chatId) {
-  if (!chatId || isTyping) return;
-  currentChatId = chatId;
-  localStorage.setItem("lastChatId", chatId);
-  chatHistoryElem.innerHTML = "";
-  selectChatListItem(chatId);
-  closeSidebar();
-
-  // Clear and hide deck panel when switching chats
-  if (window.clearDeckPanel) window.clearDeckPanel();
-
-  try {
-    const res = await fetch(`/chat/${chatId}`);
-    if (res.status === 404) {
-      console.warn("No conversation found for this chat.");
-      return;
-    }
-    if (!res.ok) {
-      alert("Unexpected error loading chat.");
-      return;
-    }
-
-    const messages = await res.json();
+function renderChatMessages(messages, target = chatHistoryElem) {
+  const renderMessage = (text, sender, id) => addMessage(text, sender, id, target);
     for (let msgIdx = 0; msgIdx < messages.length; msgIdx++) {
       const msg = messages[msgIdx];
       if (msg.role === "user") {
-        // Strip [PROTOCOL_PARAMS] marker for display
-        addMessage(msg.content || "", "user", msg.id);
+        // Internal questionnaire submissions stay hidden; their summary is displayed on the left.
+        renderMessage(msg.content || "", "user", msg.id);
       } else if (msg.role === "assistant") {
         const content = msg.content || "";
 
         // Skip null/empty messages
         if (!content || content === "null" || content === "None") continue;
+        if (content.startsWith("Hello, I'm Biobot 🤖")) continue;
 
         // Skip encrypted-but-unreadable messages
         if (content.startsWith("gAAAAAB") || content === "[Message encrypted with a previous password]") {
-          const botDiv = addMessage("", "bot");
+          const botDiv = renderMessage("", "bot");
           botDiv.innerHTML = `<span style="color:#888;font-style:italic">${content.startsWith("gAAAAAB") ? "[Message from a previous session]" : content}</span>`;
           continue;
         }
 
-        const botDiv = addMessage("", "bot");
+        const botDiv = renderMessage("", "bot");
 
         // Check for structured questions (with or without markers/fences)
         if (content.includes("__QUESTIONS__:") || content.includes('"questions"')) {
@@ -586,8 +661,8 @@ async function loadChatHistory(chatId) {
             botDiv.appendChild(textP);
           }
           // The code block itself
-          const format = match[1] || detectFormat(match[2]);
-          botDiv.appendChild(buildCodeBlock(match[2], format));
+          if (match[1].toLowerCase() === "text") botDiv.appendChild(document.createTextNode(match[2]));
+          else botDiv.appendChild(buildDeckLink(match[2]));
           lastIndex = codeBlockRegex.lastIndex;
         }
 
@@ -603,53 +678,136 @@ async function loadChatHistory(chatId) {
           // No markdown fences — try detecting format from content
           const detectedFmt = detectFormat(content);
           if (detectedFmt !== "text" && content.trim().split("\n").length > 3) {
-            botDiv.appendChild(buildCodeBlock(content, detectedFmt));
+            botDiv.appendChild(buildDeckLink(content));
           } else {
             botDiv.innerHTML = escapeHtml(content).replace(/\n/g, "<br>");
           }
         }
       }
     }
+}
+
+async function resumeChatRun(chat) {
+  if (chatJobs.has(chat.chat_id)) return;
+  const view = document.createElement("div"); view.className = "chat-session-view";
+  const job = {view, status:"running", done:Promise.resolve(), device:chat.device, runId:chat.run.id};
+  chatJobs.set(chat.chat_id, job);
+  syncChatActivity();
+  try {
+    const response = await fetch(`/chat/${chat.chat_id}`);
+    if (!response.ok) throw new Error("Could not reconnect to this chat.");
+    const messages = await response.json();
+    if (job.stopRequested) return;
+    renderChatMessages(messages.filter(message => message.id <= chat.run.message_id), view);
+    await sendMessage({resume:chat.run, chatId:chat.chat_id});
+  } catch (error) {
+    job.status = "error";
+    addMessage(error.message, "bot", null, view);
+    syncChatActivity();
+  }
+}
+
+// --- Load chat history ---
+async function loadChatHistory(chatId) {
+  if (!chatId) return;
+  const loadVersion = ++chatLoadVersion;
+  window.workspace?.rememberDeck?.();
+  currentChatId = chatId;
+  window.workspace?.switchChat();
+  localStorage.setItem("lastChatId", chatId);
+  chatHistoryElem.innerHTML = "";
+  selectChatListItem(chatId);
+  closeSidebar();
+
+  if (window.workspace?.needsDevice?.(chatId)) {
+    window.clearDeckPanel?.();
+    window.workspace.landing();
+    syncChatActivity();
+    return;
+  }
+
+  // Keep the deck frame visible while the selected chat's layout loads.
+  if (window.clearDeckPanel) window.clearDeckPanel({keepOpen:true});
+  window.workspace?.enterChat();
+  const job = chatJobs.get(chatId);
+  if (job && job.status !== "running") job.status = "read";
+  if (!job || job.status !== "running") {
+    fetch(`/chat/${chatId}/read`, {method:"POST"}).catch(console.error);
+    const row = Array.from(chatListElem.children).find(row=>row.dataset.chatId === chatId);
+    if (row) row.dataset.runStatus = "read";
+    syncChatActivity.history?.set(chatId, {status:"read", seen:true});
+  }
+  syncChatActivity();
+  if (job) {
+    chatHistoryElem.appendChild(job.view);
+    await window.workspace?.restoreChat(chatId, job.device);
+    return;
+  }
+
+  try {
+    const res = await fetch(`/chat/${chatId}`);
+    if (res.status === 404) {
+      console.warn("No conversation found for this chat.");
+      return;
+    }
+    if (!res.ok) {
+      alert("Unexpected error loading chat.");
+      return;
+    }
+
+    const messages = await res.json();
+    if (currentChatId !== chatId || loadVersion !== chatLoadVersion) return;
+    renderChatMessages(messages);
+    await window.workspace?.restoreChat(chatId);
   } catch (e) {
     alert(e.message);
   }
 }
 
-// --- Delete Modal ---
-const deleteModal = document.getElementById("delete-modal");
-const cancelDeleteBtn = document.getElementById("cancel-delete");
-const confirmDeleteBtn = document.getElementById("confirm-delete");
-let chatToDeleteId = null;
-
-async function showDeleteModal(chatId) {
-  chatToDeleteId = chatId;
-  deleteModal.classList.remove("hidden");
+// --- Conversation Trash ---
+function setTrashView(show) {
+  showingTrash = show;
+  document.querySelector(".chat-list-label").textContent = show ? "Trash" : "Recent chats";
+  const button = document.getElementById("trash-btn");
+  button?.classList.toggle("active", show);
+  button?.setAttribute("aria-pressed", String(show));
+  if (button) button.title = show ? "Show conversations" : "Open Trash";
 }
 
-cancelDeleteBtn.onclick = () => {
-  chatToDeleteId = null;
-  deleteModal.classList.add("hidden");
-};
-
-confirmDeleteBtn.onclick = async () => {
-  if (!chatToDeleteId) return;
-  const resp = await fetch(`/chat/${chatToDeleteId}`, { method: "DELETE" });
-  if (resp.ok) {
-    const updatedChats = await refreshChatList();
-    if (chatToDeleteId === currentChatId) {
+async function trashChat(chatId, row) {
+  row?.remove();
+  try {
+    const response = await fetch(`/chat/${chatId}`, { method: "DELETE" });
+    if (!response.ok) throw new Error("Could not move the conversation to Trash.");
+    syncChatActivity.history?.delete(chatId);
+    if (chatId === currentChatId) {
+      chatRequestController?.abort();
+      await chatRequestDone;
       localStorage.removeItem("lastChatId");
-      if (updatedChats.length) {
-        await loadChatHistory(updatedChats[0].chat_id);
-      } else {
-        await createNewChat();
-      }
+      setTrashView(false);
+      const chats = await refreshChatList();
+      if (chats.length) await loadChatHistory(chats[0].chat_id);
+      else await createNewChat({persist:false});
+    } else {
+      await refreshChatList();
+      selectChatListItem(currentChatId);
     }
-  } else {
-    alert("Error deleting chat.");
+  } catch (error) {
+    alert(error.message);
+    await refreshChatList();
+    selectChatListItem(currentChatId);
   }
-  chatToDeleteId = null;
-  deleteModal.classList.add("hidden");
-};
+}
+
+async function restoreChat(chatId) {
+  try {
+    const response = await fetch(`/chat/${chatId}/restore`, { method: "POST" });
+    if (!response.ok) throw new Error("Could not restore the conversation.");
+    setTrashView(false);
+    await refreshChatList();
+    await loadChatHistory(chatId);
+  } catch (error) { alert(error.message); }
+}
 
 // Close modals on backdrop click
 document.querySelectorAll('.modal-backdrop').forEach(backdrop => {
@@ -660,62 +818,95 @@ document.querySelectorAll('.modal-backdrop').forEach(backdrop => {
 
 // --- Refresh chat list ---
 async function refreshChatList() {
-  const res = await fetch("/chats");
-  if (!res.ok) return [];
-
-  const chatList = await res.json();
-  chatListElem.innerHTML = "";
+  const trashView = showingTrash;
+  const status = document.getElementById("chat-list-status");
+  let chatList;
+  try {
+    const res = await fetch(trashView ? "/chats?trashed=1" : "/chats", {cache:"no-store"});
+    if (!res.ok) throw new Error("Could not load your conversations. Use Refresh recent chats to retry.");
+    chatList = await res.json();
+    if (!Array.isArray(chatList)) throw new Error("The conversation list could not be read. Please retry.");
+  } catch (error) {
+    if (status) {status.hidden=false;status.textContent=error.message;}
+    return [];
+  }
+  if (trashView !== showingTrash) return [];
+  const rows = [];
+  if (!trashView) syncChatActivity.history = new Map(chatList.map(chat=>[chat.chat_id,
+    {status:(chat.run || chat.preparation)?.status || "read", seen:!!(chat.run || chat.preparation)?.seen}]));
 
   for (const chat of chatList) {
+    if (!trashView && chat.run?.status === "running") resumeChatRun(chat);
     const li = document.createElement("li");
     li.dataset.chatId = chat.chat_id;
+    const activity=chat.run || chat.preparation;
+    li.dataset.runStatus = activity && !activity.seen ? activity.status : "read";
 
     const nameSpan = document.createElement("span");
     nameSpan.className = "chat-name";
     nameSpan.textContent = chat.name;
-    li.appendChild(nameSpan);
+    const info = document.createElement("div");
+    info.className = "chat-list-info";
+    const titleRow = document.createElement("div");
+    titleRow.className = "chat-title-row";
+    titleRow.appendChild(nameSpan);
+    info.appendChild(titleRow);
+    const chatDevice = chat.device || chatJobs.get(chat.chat_id)?.device;
+    if (chatDevice) {
+      const device = document.createElement("small");
+      device.className = "chat-device";
+      device.textContent = chatDevice;
+      info.appendChild(device);
+    }
+    li.appendChild(info);
 
     const menu = document.createElement("div");
     menu.className = "chat-options";
-    menu.innerHTML = `
-      <span class="chat-dots">⋮</span>
-      <div class="chat-menu hidden">
-        <button class="rename-chat-btn"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg> Rename</button>
-        <button class="delete-chat-btn"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg> Delete</button>
-      </div>
+    menu.innerHTML = trashView
+      ? `<button type="button" class="restore-chat-btn" title="Restore conversation" aria-label="Restore conversation"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10a9 9 0 1 1 2 8M3 4v6h6"/></svg></button>`
+      : `
+      <button type="button" class="rename-chat-btn" title="Rename conversation" aria-label="Rename conversation"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg></button>
+      <button type="button" class="delete-chat-btn" title="Move to Trash" aria-label="Move to Trash"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg></button>
     `;
     li.appendChild(menu);
 
     li.onclick = (e) => {
-      if (!e.target.classList.contains("chat-dots") &&
-          !e.target.classList.contains("delete-chat-btn") &&
-          !e.target.classList.contains("rename-chat-btn")) {
-        loadChatHistory(chat.chat_id);
-      }
+      if (!trashView && !e.target.closest(".chat-options, .rename-input")) loadChatHistory(chat.chat_id);
     };
 
-    menu.querySelector(".chat-dots").onclick = (e) => {
-      e.stopPropagation();
-      // Close all other menus first
-      document.querySelectorAll('.chat-menu').forEach(m => m.classList.add('hidden'));
-      menu.querySelector(".chat-menu").classList.toggle("hidden");
-    };
+    if (trashView) {
+      menu.querySelector(".restore-chat-btn").onclick = event => {
+        event.stopPropagation();
+        restoreChat(chat.chat_id);
+      };
+      rows.push(li);
+      continue;
+    }
 
     menu.querySelector(".delete-chat-btn").onclick = (e) => {
       e.stopPropagation();
-      showDeleteModal(chat.chat_id);
+      trashChat(chat.chat_id, li);
     };
 
     menu.querySelector(".rename-chat-btn").onclick = (e) => {
       e.stopPropagation();
+      if (nameSpan.querySelector(".rename-input")) return;
       const currentName = nameSpan.textContent;
-      nameSpan.innerHTML = `<input type="text" class="rename-input" value="${currentName}" />`;
-      const input = nameSpan.querySelector(".rename-input");
+      const input = document.createElement("input");
+      input.type = "text";
+      input.className = "rename-input";
+      input.value = currentName;
+      input.setAttribute("aria-label", "Conversation name");
+      nameSpan.replaceChildren(input);
       input.focus();
       input.select();
 
+      let finished = false;
       const finishRename = async () => {
+        if (finished) return;
+        finished = true;
         const newName = input.value.trim();
+        let displayedName = currentName;
         if (newName && newName !== currentName) {
           try {
             const res = await fetch(`/chat/${chat.chat_id}/rename`, {
@@ -724,11 +915,13 @@ async function refreshChatList() {
               body: JSON.stringify({ name: newName }),
             });
             if (!res.ok) throw new Error("Rename failed");
+            displayedName = newName;
           } catch (err) {
             alert(err.message);
           }
         }
-        nameSpan.textContent = newName || currentName;
+        nameSpan.textContent = displayedName;
+        window.workspace?.rememberChat({...chat, name:displayedName});
       };
 
       input.addEventListener("blur", finishRename);
@@ -736,15 +929,43 @@ async function refreshChatList() {
         if (ev.key === "Enter") {
           ev.preventDefault();
           finishRename();
+        } else if (ev.key === "Escape") {
+          ev.preventDefault();
+          finished = true;
+          nameSpan.textContent = currentName;
         }
       });
     };
 
-    chatListElem.appendChild(li);
+    rows.push(li);
   }
 
+  if (trashView && !chatList.length) {
+    const empty = document.createElement("li");
+    empty.className = "chat-list-empty";
+    empty.textContent = "Trash is empty";
+    rows.push(empty);
+  }
+  chatListElem.replaceChildren(...rows);
+  if (status) {status.hidden=true;status.textContent="";}
+  const count = document.getElementById("recent-chat-count");
+  if (count && !trashView) count.textContent = String(chatList.length);
+  for (const chat of chatList) {
+    try {window.workspace?.rememberChat(chat);} catch (error) {console.error("Chat metadata update failed:",error);}
+  }
+  syncChatActivity();
+  selectChatListItem(currentChatId);
+  window.workspace?.refreshTrash();
+  clearTimeout(refreshChatList.preparationTimer);
+  if (!trashView && chatList.some(chat=>chat.preparation?.status === "running")) {
+    refreshChatList.preparationTimer = setTimeout(() => refreshChatList(), 3000);
+  }
   return chatList;
 }
+
+document.getElementById("refresh-chats")?.addEventListener("click", event => {
+  event.preventDefault(); event.stopPropagation(); refreshChatList();
+});
 
 // --- Select chat in sidebar ---
 function selectChatListItem(chatId) {
@@ -754,36 +975,27 @@ function selectChatListItem(chatId) {
 }
 
 // --- Create new chat ---
-async function createNewChat() {
-  if (isTyping) return;
-  try {
-    const res = await fetch("/chat", { method: "POST" });
-    if (!res.ok) throw new Error("Error creating chat");
-
-    const data = await res.json();
-    currentChatId = data.chat_id;
-    localStorage.setItem("lastChatId", currentChatId);
-
-    chatHistoryElem.innerHTML = "";
-
-    const botDiv = addMessage("", "bot");
-    appendChunkToBotMessage(
-      botDiv,
-      "Hello, I'm Biobot 🤖 — your assistant specialized in lab automation."
-    );
-
-    await refreshChatList();
-    selectChatListItem(currentChatId);
-    closeSidebar();
-  } catch (e) {
-    alert(e.message);
+async function createNewChat({persist = true} = {}) {
+  chatLoadVersion++;
+  setTrashView(false);
+  window.workspace?.rememberDeck?.();
+  currentChatId = null;
+  localStorage.removeItem("lastChatId");
+  chatHistoryElem.replaceChildren();
+  window.clearDeckPanel?.();
+  window.workspace?.landing();
+  syncChatActivity();
+  selectChatListItem(null);
+  closeSidebar();
+  if (persist) {
+    try {await window.workspace?.ensureChat();}
+    catch (error) {if (error.name !== "AbortError") alert(error.message);}
   }
 }
 
 // --- Thinking indicator ---
-function addThinkingMessage() {
+function addThinkingMessage(target = chatHistoryElem) {
   const div = document.createElement("div");
-  div.className = "chat-message chat-bot";
   div.id = "thinking-message";
 
   const label = document.createElement("span");
@@ -791,76 +1003,129 @@ function addThinkingMessage() {
   label.textContent = "Analyzing";
   div.appendChild(label);
 
-  const dotsContainer = document.createElement("span");
-  dotsContainer.className = "thinking-dots";
-  for (let i = 0; i < 3; i++) {
-    const dot = document.createElement("span");
-    dot.className = "thinking-dot";
-    dot.style.animationDelay = `${i * 0.15}s`;
-    dotsContainer.appendChild(dot);
-  }
-  div.appendChild(dotsContainer);
+  const indicator = window.workspace?.analyzingIcon();
+  if (indicator) div.prepend(indicator);
 
-  chatHistoryElem.appendChild(div);
-  scrollToBottom();
+  target.appendChild(div);
+  if (target.isConnected) scrollToBottom();
 
   // Return a dummy interval ID for compatibility (animation is pure CSS now)
   return setInterval(() => {}, 60000);
 }
 
-// --- Typewriter effect for large chunks ---
-function typewriterAppend(div, text, delay = 18) {
-  const words = text.split(/(?<=\s)|(?=\s)/);
-  let i = 0;
-  function next() {
-    if (i >= words.length) return;
-    appendChunkToBotMessage(div, words[i++]);
-    setTimeout(next, delay);
-  }
-  next();
+// Status lines can be split or coalesced by the network. Once content starts,
+// everything that follows belongs to the reply, including marker-like code text.
+async function* readChatReply(body) {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  const marker = "__STATUS__:";
+  let pending = "", contentStarted = false;
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      pending += done ? decoder.decode() : decoder.decode(value, { stream: true });
+      while (!contentStarted && pending) {
+        if (pending.startsWith(marker)) {
+          const end = pending.indexOf("\n");
+          if (end < 0) break;
+          yield { type: "status", content: pending.slice(marker.length, end).trim() };
+          pending = pending.slice(end + 1);
+        } else if (marker.startsWith(pending)) break;
+        else contentStarted = true;
+      }
+      if (contentStarted && pending) {
+        yield { type: "content", content: pending };
+        pending = "";
+      }
+      if (done) {
+        if (pending) throw new Error("The reply was interrupted. Please retry your request.");
+        break;
+      }
+    }
+  } finally { reader.releaseLock?.(); }
 }
 
 // --- Send message ---
 async function sendMessage(edit = {}) {
   const input = document.getElementById("user-input");
   const message = edit.message || input.value.trim();
-  if (!message || !currentChatId || isTyping) return;
-  const chatId = currentChatId;
-  isTyping = true;
-  sendBtn.disabled = true;
+  if (!edit.resume && (!message || isTyping || window.workspace?.busy)) return;
+  if (!edit.resume && await window.workspace?.startDevice(message)) return;
+  if (!edit.resume && !currentChatId) {
+    try { await window.workspace?.ensureChat(); }
+    catch (error) { if (error.name !== "AbortError") alert(error.message); return; }
+  }
+  if (!edit.resume) await window.workspace?.rememberDeck?.();
+  if (!edit.resume && (!currentChatId || isTyping)) return;
+  if (!edit.resume) window.workspace?.enterChat();
+  const chatId = edit.chatId || currentChatId;
+  const requestController = new AbortController();
+  let finishChatRequest;
+  let markStarted;
+  const view = chatJobs.get(chatId)?.view || document.createElement("div");
+  view.className = "chat-session-view";
+  if (!chatJobs.has(chatId)) {
+    view.append(...chatHistoryElem.childNodes);
+    chatHistoryElem.appendChild(view);
+  }
+  const resumedDevice = chatJobs.get(chatId)?.device;
+  const job = {view, controller:requestController, status:"running", done:new Promise(resolve => finishChatRequest = resolve),
+    started:new Promise(resolve => markStarted = resolve)};
+  chatJobs.set(chatId, job);
+  syncChatActivity();
+  const addReply = (text, sender, id) => addMessage(text, sender, id, view);
+  const deckLayout = edit.resume ? undefined : window.workspace?.generationLayout();
+  const workspaceProtocol = edit.resume ? undefined : window.getWorkspaceProtocol?.()?.code;
+  const workspaceSnapshot = edit.resume ? undefined : window.workspace?.requestSnapshot?.();
+  const device = edit.resume ? resumedDevice : window.workspace?.deviceContext;
+  job.device = device;
+
 
   // User just sent a message — re-enable auto-scroll
   autoScrollEnabled = true;
 
-  const userDiv = edit.messageId ? edit.div : addMessage(message, "user");
-  if (!edit.messageId) {
+  const userDiv = edit.resume ? null : edit.messageId ? edit.div : addReply(message, "user");
+  if (edit.resume) { /* The saved prompt is already in this view. */ }
+  else if (!edit.messageId) {
     input.value = "";
     input.style.height = "auto";
+  } else {
+    let next = userDiv.nextElementSibling;
+    while (next) {
+      const following = next.nextElementSibling;
+      next.remove();
+      next = following;
+    }
+    if (window.clearDeckPanel) window.clearDeckPanel({keepOpen:true});
   }
 
-  const thinkingInterval = addThinkingMessage();
+  const thinkingInterval = addThinkingMessage(view);
 
   let botDiv = null;
   let firstChunkReceived = false;
   let statusDiv = null;
   let isRagResponse = false;
   let finalRagCode = null;
+  let replyBuffer = "";
+  let replyMode = null, replyFormat = null;
 
   try {
-    const res = await fetch(`/chat/${chatId}/stream`, {
+    const res = await fetch(`/chat/${chatId}/stream`, edit.resume ? {signal:requestController.signal} : {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ message, message_id: edit.messageId }),
+      body: JSON.stringify({ message, message_id: edit.messageId, deck_layout: deckLayout, workspace_protocol: workspaceProtocol, workspace_snapshot: workspaceSnapshot, device, debug: document.getElementById("debug-logs")?.checked === true }),
+      signal: requestController.signal,
     });
 
     // Handle session expiration — show message, then redirect to login
     if (res.status === 401) {
       clearInterval(thinkingInterval);
-      const thinkingElem = document.getElementById("thinking-message");
+      const thinkingElem = view.querySelector("#thinking-message");
       if (thinkingElem) thinkingElem.remove();
 
+      job.status = "error";
       const errorData = await res.json().catch(() => ({ error: "Session expired" }));
-      const botDiv = addMessage("", "bot");
+      const botDiv = addReply("", "bot");
       appendChunkToBotMessage(botDiv, errorData.error || "Your session has expired. Redirecting to login...");
 
       setTimeout(() => {
@@ -874,151 +1139,176 @@ async function sendMessage(edit = {}) {
       throw new Error(error.error || "Unable to send your prompt.");
     }
     const messageId = Number(res.headers.get("X-User-Message-Id"));
-    if (edit.messageId) {
-      let next = userDiv.nextElementSibling;
-      while (next) {
-        const following = next.nextElementSibling;
-        if (next.id !== "thinking-message") next.remove();
-        next = following;
-      }
-      if (window.clearDeckPanel) window.clearDeckPanel();
-    }
-    renderUserMessage(userDiv, message, messageId || edit.messageId);
+    job.runId = res.headers.get("X-Chat-Run-Id");
+    markStarted(job.runId);
+    if (userDiv) renderUserMessage(userDiv, message, messageId || edit.messageId);
     if (!res.body) throw new Error("No response body");
 
-    const reader = res.body.getReader();
-    const decoder = new TextDecoder();
-
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-
-      const chunk = decoder.decode(value);
-      const parts = chunk.split("__STATUS__:");
-
-      const contentPart = parts[0];
-      const statusParts = parts.slice(1);
-
-      for (const statusText of statusParts) {
-        if (!statusText.trim()) continue;
-
+    for await (const part of readChatReply(res.body)) {
+      if (job.stopRequested) continue;
+      if (part.type === "status") {
+        if (part.content.startsWith("__FORMAT__:")) {
+          replyFormat = part.content.slice("__FORMAT__:".length);
+          continue;
+        }
+        if (part.content.startsWith("__DECK_UPDATED__:")) {
+          window.workspace?.deckUpdated?.(chatId, JSON.parse(part.content.slice("__DECK_UPDATED__:".length)));
+          continue;
+        }
+        if (part.content.startsWith("__DEVICE__:")) {
+          const device = part.content.slice("__DEVICE__:".length);
+          window.preloadHardwareCatalog?.(device);
+          job.device = device;
+          if (currentChatId === chatId) window.workspace?.deviceDetected(device);
+          continue;
+        }
+        edit.questionnaireSummary?.querySelector(".summary-generating")?.remove();
         isRagResponse = true;
-
         clearInterval(thinkingInterval);
-        const thinkingElem = document.getElementById("thinking-message");
-        if (thinkingElem) thinkingElem.remove();
-
+        view.querySelector("#thinking-message")?.remove();
         if (!statusDiv) {
           statusDiv = document.createElement("div");
-          statusDiv.className = "chat-message chat-bot rag-status";
-          chatHistoryElem.appendChild(statusDiv);
+          statusDiv.className = "rag-status";
+          view.appendChild(statusDiv);
         }
-        statusDiv.innerHTML = `<span class="rag-spinner"></span>${statusText.trim()}`;
+        statusDiv.replaceChildren();
+        const spinner = window.workspace?.analyzingIcon() || document.createElement("span");
+        if (!window.workspace) spinner.className = "rag-spinner";
+        statusDiv.append(spinner, document.createTextNode(part.content));
         scrollToBottom();
+        continue;
       }
-
-      if (contentPart) {
-        if (!firstChunkReceived) {
-          firstChunkReceived = true;
-          clearInterval(thinkingInterval);
-          const thinkingElem = document.getElementById("thinking-message");
-          if (thinkingElem) thinkingElem.remove();
-          if (statusDiv) { statusDiv.remove(); statusDiv = null; }
-          botDiv = addMessage("", "bot");
-        }
-
-        // --- Structured questions from sufficiency check ---
-        if (contentPart.includes("__QUESTIONS__:")) {
-          const questionsJson = contentPart.split("__QUESTIONS__:").pop().trim();
-          try {
-            const questionsData = JSON.parse(fixTrailingCommas(questionsJson));
-            if (window.renderQuestionsForm) {
-              window.renderQuestionsForm(botDiv, questionsData);
-            }
-          } catch (e) {
-            appendChunkToBotMessage(botDiv, questionsJson);
-          }
-        }
-        // --- RAG failure: message + code ---
-        else if (contentPart.includes("__FAILED_CODE__:")) {
-          const failedContent = contentPart.split("__FAILED_CODE__:").pop();
-          const sepParts = failedContent.split("___CODE_SEP___");
-          const message = (sepParts[0] || "").trim();
-          const code = (sepParts[1] || "").trim();
-
-          if (message) {
-            const msgP = document.createElement("p");
-            msgP.textContent = message;
-            msgP.style.marginBottom = "12px";
-            botDiv.appendChild(msgP);
-          }
-          if (code) {
-            botDiv.appendChild(buildCodeBlock(code, detectFormat(code)));
-          }
-          isRagResponse = false;
-        }
-        // --- RAG success: raw output ---
-        else if (isRagResponse) {
-          botDiv.appendChild(buildCodeBlock(contentPart, detectFormat(contentPart)));
-          // Store final code — deck will be parsed ONCE after streaming completes
-          finalRagCode = contentPart;
-        }
-        // --- Normal streaming (general/out) ---
-        else {
-          if (contentPart.length > 120) {
-            typewriterAppend(botDiv, contentPart);
-          } else {
-            appendChunkToBotMessage(botDiv, contentPart);
-          }
-        }
+      if (!firstChunkReceived) {
+        edit.questionnaireSummary?.querySelector(".summary-generating")?.remove();
+        firstChunkReceived = true;
+        clearInterval(thinkingInterval);
+        view.querySelector("#thinking-message")?.remove();
+        statusDiv?.remove();
+        botDiv = addReply("", "bot");
+      }
+      if (part.content.includes("__FAILED_CODE__:")) job.status = "error";
+      replyBuffer += part.content;
+      if (!replyMode) {
+        const markers = ["__QUESTIONS__:", "__FAILED_CODE__:"];
+        if (markers.some(marker => marker.startsWith(replyBuffer) && marker !== replyBuffer)) continue;
+        replyMode = replyBuffer.startsWith(markers[0]) ? "questions"
+          : replyBuffer.startsWith(markers[1]) ? "failed"
+          : replyFormat ? (replyFormat === "text" ? "text" : "code") : isRagResponse ? "code" : "text";
+      }
+      if (replyMode === "text") {
+        appendChunkToBotMessage(botDiv, replyBuffer);
+        replyBuffer = "";
       }
     }
 
+    if (job.stopRequested) return;
+    if (!firstChunkReceived) throw new Error("No answer was received. Please retry your request.");
+    if (replyMode === "text" && botDiv._buffer && !botDiv._buffer.startsWith("```")) {
+      botDiv.appendChild(document.createTextNode(botDiv._buffer));
+      botDiv._buffer = "";
+    }
+    if (replyMode === "questions") {
+      const questions = JSON.parse(fixTrailingCommas(replyBuffer.slice("__QUESTIONS__:".length)));
+      window.renderQuestionsForm(botDiv, questions);
+    } else if (replyMode === "failed") {
+      job.status = "error";
+      const [message, code] = replyBuffer.slice("__FAILED_CODE__:".length).split("___CODE_SEP___");
+      const paragraph = document.createElement("p");
+      paragraph.textContent = message.trim();
+      botDiv.appendChild(paragraph);
+      if (code) botDiv.appendChild(buildDeckLink(code));
+    } else if (replyMode === "code") {
+      botDiv.appendChild(buildDeckLink(replyBuffer));
+      finalRagCode = replyBuffer;
+    } else if (!replyMode) {
+      throw new Error("The reply was interrupted. Please retry your request.");
+    }
+    edit.questionnaireSummary?.querySelector(".summary-generating")?.remove();
+    statusDiv?.remove();
+    if (!finalRagCode) {
+      const links = botDiv.querySelectorAll(".protocol-deck-link");
+      finalRagCode = links.length ? links[links.length - 1]._protocolCode : null;
+    }
+    // Open the completed file immediately, before waiting for the chat-list refresh.
+    if (currentChatId === chatId && finalRagCode && window.parseDeckFromCode) {
+      const links = botDiv.querySelectorAll(".protocol-deck-link");
+      const link = links.length ? links[links.length - 1] : null;
+      const deck = await window.parseDeckFromCode(finalRagCode, link);
+      if (deck === false) throw new Error("The protocol was generated, but its deck could not be loaded. Use Retry in the workspace.");
+    }
+    if (replyMode === "code" && job.status !== "error") {
+      const confirmation = document.createElement("p");
+      confirmation.textContent = "Your protocol, deck and playback are ready.";
+      botDiv.appendChild(confirmation);
+    }
     await refreshChatList();
+    if (requestController.signal.aborted) return;
     selectChatListItem(currentChatId);
 
-    // Parse deck ONCE after streaming is fully complete (final code only)
-    if (finalRagCode && window.parseDeckFromCode && finalRagCode.length > 50) {
-      // Find the code block that was just built for this RAG code
-      const codeBlocks = botDiv.querySelectorAll(".code-block-wrapper");
-      const lastBlock = codeBlocks.length ? codeBlocks[codeBlocks.length - 1] : null;
-      window.parseDeckFromCode(finalRagCode, lastBlock);
-    }
-
   } catch (err) {
+    if (job.stopRequested) {job.status = 'stopped'; return;}
+    job.status = 'error';
+    if (err.name === "AbortError") return;
     clearInterval(thinkingInterval);
-    const thinkingElem = document.getElementById("thinking-message");
+    const thinkingElem = view.querySelector("#thinking-message");
     if (thinkingElem) thinkingElem.remove();
 
-    const errorDiv = addMessage("", "bot");
+    const errorDiv = addReply("", "bot");
     appendChunkToBotMessage(errorDiv, "Error: " + err.message);
     console.error(err);
   } finally {
+    markStarted(null);
+    edit.questionnaireSummary?.querySelector(".summary-generating")?.remove();
+    statusDiv?.remove();
     clearInterval(thinkingInterval);
-    document.getElementById("thinking-message")?.remove();
-    isTyping = false;
-    sendBtn.disabled = false;
+    view.querySelector("#thinking-message")?.remove();
+    if (job.status === "running") job.status = job.stopRequested ? 'stopped' : 'done';
+    finishChatRequest();
+    syncChatActivity();
+  }
+}
+
+async function stopChatAnswer() {
+  const chatId = currentChatId;
+  const job = chatJobs.get(chatId);
+  if (!job || job.status !== 'running' || job.stopping) return;
+  job.stopping = true;
+  job.stopRequested = true;
+  syncChatActivity();
+  try {
+    const runId = job.runId || await job.started;
+    if (!runId) return;
+    const response = await fetch(`/chat/${chatId}/stop`, {method:'POST',
+      headers:{'Content-Type':'application/json'},body:JSON.stringify({run_id:runId})});
+    if (!response.ok) throw new Error('Could not stop the response. Please try again.');
+    job.status = 'stopped';
+    job.controller?.abort();
+    addMessage('','bot',null,job.view).textContent = 'Stopped by the user.';
+  } catch (error) {
+    job.stopRequested = false;
+    addMessage('','bot',null,job.view).textContent = error.message;
+  } finally {
+    job.stopping = false;
+    syncChatActivity();
   }
 }
 
 // --- Event Listeners ---
 sendBtn.addEventListener("click", sendMessage);
+document.getElementById("stop-btn")?.addEventListener("click", stopChatAnswer);
 userInputElem.addEventListener("keydown", (e) => {
-  if (e.key === "Enter" && !e.shiftKey) {
+  if (e.key === "Enter" && !e.isComposing && (!e.shiftKey || document.body.classList.contains("landing"))) {
     e.preventDefault();
     sendMessage();
   }
 });
 
-newChatBtn.addEventListener("click", createNewChat);
-
-document.getElementById("logout-btn").addEventListener("click", () => {
-  window.location.href = "/logout";
-});
-
-// Close menus on outside click
-document.addEventListener('click', () => {
-  document.querySelectorAll('.chat-menu').forEach(m => m.classList.add('hidden'));
+// New chat and the BioBot header open the landing page; the chat itself is created once a device is validated.
+newChatBtn.addEventListener("click", () => createNewChat({persist:false}));
+document.getElementById("trash-btn")?.addEventListener("click", async () => {
+  setTrashView(!showingTrash);
+  await refreshChatList();
+  selectChatListItem(currentChatId);
 });
 
 // --- Reject Modal ---
@@ -1090,98 +1380,18 @@ function showRejectModal(code, rejectBtn) {
 
 // --- Init ---
 (async function init() {
+  const navigation = new URLSearchParams(window.location.search);
   const chats = await refreshChatList();
-
-  let lastChatId = localStorage.getItem("lastChatId");
-  if (!lastChatId || !chats.find(c => c.chat_id === lastChatId)) {
-    lastChatId = chats.length ? chats[chats.length - 1].chat_id : null;
+  if (navigation.get('landing') === '1') {
+    await createNewChat({persist:false});
+    window.history.replaceState(window.history.state, '', '/');
+    if (navigation.get('device')) await window.workspace?.chooseDevice(navigation.get('device'));
+    return;
   }
+  const lastChatId = localStorage.getItem("lastChatId");
+  if (await window.workspace?.restoreProtocol()) { /* Reopen the fixed library snapshot. */ }
+  else if (lastChatId && chats.some(chat=>chat.chat_id === lastChatId)) await loadChatHistory(lastChatId);
+  else await createNewChat({persist:false});
 
-  if (lastChatId) {
-    await loadChatHistory(lastChatId);
-  } else {
-    await createNewChat();
-  }
 
-  // --- Settings Modal ---
-  const settingsBtn = document.getElementById("settings-btn");
-  const modal = document.getElementById("settings-modal");
-
-  const firstNameInput = document.getElementById("profile-first-name");
-  const lastNameInput = document.getElementById("profile-last-name");
-  const emailInput = document.getElementById("profile-email");
-  const apiKeyInput = document.getElementById("api_key");
-  const countryInput = document.getElementById("profile-country");
-  const editBtn = document.getElementById("edit-profile");
-  const saveBtn = document.getElementById("save-profile");
-  const closeBtn = document.getElementById("close-profile");
-  const notificationModal = document.getElementById("notification-modal");
-  const notificationText = document.getElementById("notification-text");
-  const notificationOkBtn = document.getElementById("notification-ok-btn");
-
-  function showNotification(message) {
-    notificationText.textContent = message;
-    notificationModal.classList.remove("hidden");
-  }
-
-  notificationOkBtn.addEventListener("click", () => {
-    notificationModal.classList.add("hidden");
-  });
-
-  settingsBtn.addEventListener("click", async () => {
-    modal.classList.remove("hidden");
-
-    try {
-      const res = await fetch("/user/profile");
-      if (!res.ok) throw new Error("Error loading profile");
-
-      const data = await res.json();
-      firstNameInput.value = data.first_name;
-      lastNameInput.value = data.last_name;
-      emailInput.value = data.email;
-      apiKeyInput.value = data.api_key || "";
-      countryInput.value = data.country;
-
-      [firstNameInput, lastNameInput, emailInput, countryInput, apiKeyInput].forEach(i => i.disabled = true);
-      saveBtn.classList.add("hidden");
-      editBtn.classList.remove("hidden");
-    } catch (err) {
-      alert(err.message);
-    }
-  });
-
-  editBtn.addEventListener("click", () => {
-    [firstNameInput, lastNameInput, emailInput, countryInput, apiKeyInput].forEach(i => i.disabled = false);
-    editBtn.classList.add("hidden");
-    saveBtn.classList.remove("hidden");
-  });
-
-  saveBtn.addEventListener("click", async () => {
-    const payload = {
-      first_name: firstNameInput.value,
-      last_name: lastNameInput.value,
-      email: emailInput.value,
-      country: countryInput.value,
-      api_key: apiKeyInput.value || ""
-    };
-    localStorage.setItem("userApiKey", payload.api_key);
-
-    try {
-      const res = await fetch("/user/profile", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload)
-      });
-
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Update failed");
-
-      showNotification("Your profile has been updated!");
-      modal.classList.add("hidden");
-    } catch (err) {
-      alert(err.message);
-    }
-  });
-
-  closeBtn.addEventListener("click", () => modal.classList.add("hidden"));
 })();

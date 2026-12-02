@@ -201,99 +201,53 @@ body {
 
 .chat-name {
   flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   padding-right: 8px;
 }
 
-/* Chat Options Menu */
+/* Inline conversation actions */
 .chat-options {
-  position: relative;
+  display: flex;
+  gap: 2px;
   flex-shrink: 0;
   opacity: 0;
+  pointer-events: none;
   transition: opacity var(--transition-fast);
 }
 
 #chat-list li:hover .chat-options,
-#chat-list li.selected .chat-options {
+#chat-list li:focus-within .chat-options {
   opacity: 1;
+  pointer-events: auto;
 }
 
-.chat-dots {
-  display: flex;
+.rename-chat-btn,
+.delete-chat-btn,
+.restore-chat-btn {
+  display: inline-flex;
   align-items: center;
   justify-content: center;
   width: 28px;
   height: 28px;
-  border-radius: 6px;
-  font-size: 16px;
-  color: var(--text-muted);
-  cursor: pointer;
-  transition: all var(--transition-fast);
-}
-
-.chat-dots:hover {
-  background: var(--bg-elevated);
-  color: var(--text-primary);
-}
-
-.chat-menu {
-  position: absolute;
-  right: 0;
-  top: 100%;
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-light);
-  border-radius: var(--radius-sm);
-  padding: 4px;
-  z-index: 1000;
-  display: flex;
-  flex-direction: column;
-  min-width: 140px;
-  box-shadow: var(--shadow-md);
-  animation: menuFadeIn 150ms ease;
-}
-
-@keyframes menuFadeIn {
-  from { opacity: 0; transform: translateY(-4px); }
-  to { opacity: 1; transform: translateY(0); }
-}
-
-.chat-menu.hidden {
-  display: none;
-}
-
-.rename-chat-btn,
-.delete-chat-btn {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  width: 100%;
-  padding: 8px 12px;
+  padding: 0;
   background: transparent;
   border: none;
   border-radius: 6px;
-  font-size: 0.82rem;
-  font-weight: 500;
-  font-family: var(--font-sans);
+  color: var(--text-muted);
   cursor: pointer;
-  transition: background var(--transition-fast);
+  transition: background var(--transition-fast), color var(--transition-fast);
 }
 
-.rename-chat-btn {
-  color: var(--text-primary);
-}
+.rename-chat-btn:hover { background: var(--bg-elevated); color: var(--text-primary); }
+.delete-chat-btn:hover { background: rgba(255, 77, 77, 0.1); color: var(--danger); }
+.chat-options button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.chat-options svg { pointer-events: none; }
 
-.rename-chat-btn:hover {
-  background: var(--bg-hover);
-}
-
-.delete-chat-btn {
-  color: var(--danger);
-}
-
-.delete-chat-btn:hover {
-  background: rgba(255, 77, 77, 0.1);
+@media (hover: none) {
+  .chat-options { opacity: 1; pointer-events: auto; }
 }
 
 .rename-input {
@@ -516,11 +470,9 @@ body {
   opacity: 0.9;
   font-style: normal;
   font-size: 0.84rem;
-  background: var(--bg-input);
-  border: 1px solid var(--border);
-  border-left: 3px solid var(--accent);
-  border-radius: var(--radius-sm);
-  padding: 10px 16px;
+  color: var(--text-secondary);
+  align-self: flex-start;
+  padding: 10px 0;
   display: flex;
   align-items: center;
   gap: 12px;
@@ -616,6 +568,15 @@ body {
   color: var(--text-muted);
   letter-spacing: 0.01em;
 }
+
+.input-disclaimer a {
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.input-disclaimer a:hover,
+.input-disclaimer a:focus-visible { color: var(--accent); }
 
 /* --- Code Blocks --- */
 pre {
@@ -735,6 +696,20 @@ button.copy-btn:hover {
   border-radius: 0;
   padding: 16px 18px;
   background: var(--bg-code);
+}
+
+.code-line[hidden] {
+  display: none;
+}
+
+.code-preview-toggle {
+  justify-content: center;
+  width: 100%;
+  padding: 10px;
+  border: 0;
+  border-top: 1px solid var(--border);
+  border-radius: 0;
+  background: #1a1a1a;
 }
 
 /* ========================================
@@ -1144,11 +1119,8 @@ button.copy-btn:hover {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  padding: 10px 18px;
-  background: var(--bg-elevated);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
-  border-bottom-left-radius: 6px;
+  align-self: flex-start;
+  padding: 10px 0;
   max-width: fit-content;
 }
 
@@ -1260,7 +1232,7 @@ button.copy-btn:hover {
   border-left: 1px solid var(--border);
   display: flex;
   flex-direction: column;
-  overflow-y: auto;
+  overflow: hidden;
   transition: width 0.3s ease;
 }
 
@@ -1776,8 +1748,9 @@ button.copy-btn:hover {
   gap: 8px;
   margin-bottom: 8px;
   flex-wrap: wrap;
+  align-self: stretch;
 }
-.deck-plate-name { font-size: 0.8rem; font-weight: 700; color: var(--accent); }
+.deck-plate-name { font-size: 0.8rem; font-weight: 500; color: var(--text-secondary); }
 .deck-plate-type { font-size: 0.7rem; color: #888; }
 .deck-plate-format { font-size: 0.65rem; color: #666; margin-left: auto; }
 
@@ -1839,7 +1812,7 @@ button.copy-btn:hover {
   gap: 1px;
 }
 
-.deck-well {
+.deck-well:not(rect) {
   width: 100%;
   aspect-ratio: 1;
   border-radius: 50%;
@@ -2249,9 +2222,11 @@ button.copy-btn:hover {
 .slot-labware-name {
   font-family: var(--font-sans);
   font-size: 0.72rem;
-  font-weight: 700;
-  color: var(--accent);
+  font-weight: 500;
+  color: var(--text-secondary);
   line-height: 1.2;
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 
 .slot-labware-name.trash-label {
@@ -3361,3 +3336,170 @@ button.copy-btn:hover {
 .deck-resize-handle.active::after {
   background: #4488ff;
 }
+
+/* Device deck library */
+.deck-library-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 10px 0 14px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+.deck-library-controls > label {
+  display: flex;
+  flex: 1 1 200px;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--text-muted);
+  font-size: 0.75rem;
+}
+.deck-library-controls select,
+.deck-library-controls input {
+  min-width: 0;
+  padding: 7px;
+  background: var(--bg-code);
+  border: 1px solid var(--border-light);
+  border-radius: 5px;
+  color: var(--text-primary);
+}
+.deck-library-name { flex: 1 1 180px; }
+.deck-library-controls p {
+  width: 100%;
+  color: var(--text-muted);
+  font-size: 0.75rem;
+}
+.deck-layout-editor {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  width: 100%;
+  max-height: 230px;
+  overflow: auto;
+}
+.deck-layout-editor label {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.75rem;
+}
+.deck-layout-editor input { width: 62px; }
+#deck-library-notice { width: 100%; color: var(--accent); font-size: 0.8rem; }
+
+/* Device view with protocol beneath the deck in both sizes. */
+.deck-panel-actions { display: flex; align-items: center; gap: 6px; }
+.deck-restore-icon { display: none; }
+.deck-panel.deck-fullscreen {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  width: 100vw !important;
+  max-width: none;
+  min-width: 0;
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
+  border: 0;
+  transition: none;
+}
+.deck-panel .deck-panel-header { flex-shrink: 0; }
+.deck-fullscreen .deck-expand-icon, .deck-fullscreen .deck-resize-handle { display: none; }
+.deck-fullscreen .deck-restore-icon { display: block; }
+.deck-panel > .deck-info { display: none; }
+.deck-panel .deck-svg-container { flex: 1 1 0; min-height: 0; overflow: hidden; position: relative; }
+.deck-panel .deck-wrapper { position: absolute; transform-origin: top left; }
+.deck-panel .deck-grid,
+.deck-panel .deck-linear,
+.deck-panel .deck-layout-editor { max-height: none; overflow: visible; }
+.deck-panel .deck-splitter {
+  display: flex;
+  flex: 0 0 10px;
+  align-items: center;
+  justify-content: center;
+  cursor: row-resize;
+  touch-action: none;
+  background: var(--border);
+}
+.deck-splitter::after { content: ""; width: 48px; height: 3px; border-radius: 2px; background: var(--text-muted); }
+.deck-splitter:hover::after, .deck-splitter:focus-visible::after { background: var(--accent); }
+#deck-area-tooltip {
+  position: fixed;
+  z-index: 3100;
+  max-width: min(320px, calc(100vw - 16px));
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-size: 0.8rem;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+  box-shadow: 0 4px 16px #0006;
+}
+.deck-slot[draggable="true"] { cursor: grab; }
+.deck-slot.deck-drop-target { outline: 2px solid var(--accent); background: var(--accent-glow); }
+.deck-slot:focus-visible { outline: 2px solid var(--accent); }
+.deck-panel .deck-code-panel {
+  display: flex;
+  flex-direction: column;
+  flex: 0 1 var(--deck-code-height, 35%);
+  min-height: 0;
+  padding: 10px 18px 14px;
+  border-top: 1px solid var(--border);
+}
+.deck-code-panel h4 { margin: 0 0 6px; color: var(--text-secondary); font-size: 0.85rem; }
+#deck-code-view { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: hidden; }
+#deck-code-view .code-block-wrapper { display: flex; flex-direction: column; flex: 1; margin: 0; min-height: 0; overflow: hidden; }
+#deck-code-view .code-toolbar { flex-shrink: 0; }
+#deck-code-view .code-block-pre { flex: 1; min-height: 0; overflow: auto; }
+
+.trash-btn { color: var(--text-muted); background: transparent; }
+.trash-btn:hover, .trash-btn.active { color: var(--accent); background: var(--accent-glow); }
+.restore-chat-btn { color: var(--accent); }
+.restore-chat-btn:hover { background: var(--bg-elevated); }
+#chat-list li.chat-list-empty { cursor: default; color: var(--text-muted); }
+
+.protocol-deck-link { display: inline-flex; color: var(--accent); text-decoration: underline; text-underline-offset: 3px; font-weight: 600; }
+
+.sidebar-collapse-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.sidebar-collapse-btn:hover { background: var(--bg-hover); color: var(--accent); }
+.sidebar-collapse-btn:focus-visible { outline: 2px solid var(--accent); }
+@media (min-width: 681px) {
+  .sidebar-header { gap: 6px; }
+  .sidebar-logo { max-width: calc(100% - 68px); }
+  .sidebar.collapsed { width: 56px; min-width: 56px; padding: 20px 8px; }
+  .sidebar.collapsed > :not(.sidebar-header),
+  .sidebar.collapsed .sidebar-header > :not(.sidebar-collapse-btn) { display: none; }
+}
+@media (max-width: 680px) {
+  .sidebar-collapse-btn { display: none; }
+}
+
+.password-section summary { cursor: pointer; font-weight: 600; margin-bottom: .5rem; }
+.password-section input { margin-bottom: .5rem; }
+
+/* Documented physical geometry for any programmable biology instrument. */
+.deck-spatial { position: relative; width: 100%; min-height: 120px; overflow: hidden;
+  background: var(--bg-secondary, #e5e7eb); border: 2px solid var(--border-color, #9ca3af);
+  box-shadow: inset 0 0 20px #0001; }
+.deck-spatial .deck-slot { box-sizing: border-box; overflow: hidden; }
+.deck-geometry-unavailable { padding: 2rem; text-align: center; }
+.deck-layout-sources { margin-top: 1rem; font-size: .8rem; overflow-wrap: anywhere; }

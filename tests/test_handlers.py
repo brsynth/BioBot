@@ -1,6 +1,7 @@
 """Offline discovery checks; no API key, database, or robot SDK required."""
 import importlib.util
 import json
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import sys
 import tempfile
@@ -8,11 +9,15 @@ import types
 import unittest
 from unittest.mock import Mock, patch
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'biobot'))
+
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("tested_handlers", ROOT / "biobot/handlers.py")
 handlers = importlib.util.module_from_spec(spec)
 with patch.dict(sys.modules, {
-    "config": types.SimpleNamespace(biobot_model="test-model"),
+    "config": types.SimpleNamespace(biobot_model="test-model", light_functions_model="test-model"),
+
+    "model_settings": types.SimpleNamespace(model_for=lambda role: {'main': "test-model", 'light': "test-model"}.get(role, 'doc-model')),
     "openai": types.SimpleNamespace(OpenAI=Mock()),
 }):
     spec.loader.exec_module(handlers)
@@ -38,6 +43,15 @@ class HandlerDiscoveryTests(unittest.TestCase):
         self.assertEqual(handlers.load_handlers_config(), {})
         self.assertFalse(self.registry.exists())
 
+    def test_existing_profile_learns_an_arbitrary_protocol_format_once(self):
+        cfg = {"name": "Device XYZ", "output_type": "custom command file"}
+        self.outputs(json.dumps({"output_format": "custom_commands", "file_extension": ".cmdx"}))
+        self.assertTrue(handlers._discover_protocol_format(cfg, self.client))
+        self.assertEqual(cfg["output_format"], "custom_commands")
+        self.assertEqual(cfg["file_extension"], ".cmdx")
+        self.assertFalse(handlers._discover_protocol_format(cfg, self.client))
+        self.assertEqual(self.client.responses.create.call_count, 1)
+
     def test_discovered_platform_is_persisted_and_reused(self):
         self.outputs("robot_xyz", "Robot XYZ")
         platform, registry = handlers.detect_handler("Use Robot XYZ", [], "test-key")
@@ -47,9 +61,9 @@ class HandlerDiscoveryTests(unittest.TestCase):
         self.assertIsNone(config["simulate_cmd"])
         self.assertEqual(config["validation_strategy"], "llm_review")
         self.assertEqual(json.loads(self.registry.read_text()), registry)
-        self.outputs("robot_xyz")
+        self.outputs("robot_xyz", "none")
         self.assertEqual(handlers.detect_handler("Continue", [], "test-key"), (platform, registry))
-        self.assertEqual(self.client.responses.create.call_count, 3)
+        self.assertEqual(self.client.responses.create.call_count, 4)
 
     def test_unspecified_platform_never_chooses_a_cached_robot(self):
         self.outputs("unknown")
@@ -61,6 +75,12 @@ class HandlerDiscoveryTests(unittest.TestCase):
         self.outputs("unknown")
         self.assertEqual(handlers.detect_handler("Make a dilution", [], "test-key"), (None, registry))
         self.assertEqual(handlers.load_handlers_config(), registry)
+
+    def test_parallel_profile_updates_do_not_erase_other_devices(self):
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            saved = list(pool.map(lambda i: handlers._save_handlers({f"device_{i}": {"name": f"Device {i}"}}), range(12)))
+        self.assertTrue(all(saved))
+        self.assertEqual(len(handlers.load_handlers_config()), 12)
 
     def test_unsafe_platform_id_cannot_create_runtime_paths(self):
         self.outputs("../../outside")
