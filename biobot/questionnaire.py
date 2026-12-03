@@ -2,7 +2,10 @@
 import json
 import re
 from openai import OpenAI
-from config import biobot_model
+from api_budget import metered_openai
+OpenAI = metered_openai(OpenAI)
+from model_settings import model_for
+from workspace_context import WORKSPACE_GUIDANCE
 
 
 def get_openai_client(api_key):
@@ -14,7 +17,7 @@ def strip_code_fences(text):
 
 
 # ----------- SUFFICIENCY CHECK -------------
-SUFFICIENCY_PROMPT = """You are BioBot, an expert assistant in lab automation and liquid handling robots.
+SUFFICIENCY_PROMPT = """You are BioBot, an expert assistant in lab automation and programmable biology instruments.
  
 Your job is to identify the MINIMUM experimental information the user must supply to design their requested protocol. BioBot is responsible for selecting routine implementation details from documentation during generation.
  
@@ -87,7 +90,7 @@ def check_sufficient_info(query, history, api_key, *, allow_general=False):
         for m in recent
     )
  
-    prompt = SUFFICIENCY_PROMPT
+    prompt = SUFFICIENCY_PROMPT + "\n\n" + WORKSPACE_GUIDANCE
     if allow_general:
         prompt += "\nFirst assess the latest user's intent in context. For an informational or unrelated request that does not require a protocol, return exactly NOT_PROTOCOL. For a protocol request with missing or conflicting information, ALWAYS return the questionnaire JSON, never a prose request for details. For a complete protocol request return SUFFICIENT. Do not infer a protocol request merely from earlier conversation."
     if submitted:
@@ -122,7 +125,7 @@ Only return correction questions for an actual unresolved blocker. In message, e
 
     # One bounded repair covers malformed questionnaires and missing unit metadata.
     for attempt in range(2):
-        response = client.responses.create(model=biobot_model, input=messages)
+        response = client.responses.create(model=model_for("main"), input=messages)
         answer = response.output_text.strip()
         if answer == "SUFFICIENT" and (attempt == 0 or submitted):
             return None

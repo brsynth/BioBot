@@ -7,7 +7,7 @@ const questions = fs.readFileSync(`${__dirname}/../biobot/static/questions_rende
 const quantityParser = questions.slice(questions.indexOf('function parseQuestionQuantity('), questions.indexOf('// Numeric relationships'));
 
 function element(tag) {
-  const node = { tag, children: [], dataset: {}, style: {}, attributes: {}, events: {}, className: '',
+  const node = { tag, children: [], dataset: {}, style: { setProperty(name, value) { this[name] = value; } }, attributes: {}, events: {}, className: '',
     appendChild(child) { this.children.push(child); },
     append(...children) { this.children.push(...children); },
     setAttribute(name, value) { this.attributes[name] = value; },
@@ -64,6 +64,31 @@ test('deck slots retain explicit proportions instead of stretching across the vi
   assert.equal(grid.style.gridTemplateRows, 'repeat(1, auto)');
 });
 
+test('declared labware with unresolved identifiers renders on saved decks without inventing catalog ids',()=>{
+  const w=setup();
+  const pos={id:'A1',variable:'reservoir',labware:null,labware_display:null,type:'12-channel reservoir',
+    well_rows:1,well_columns:12,well_count:12};
+  const slot=w.context._createSlot(pos);
+  assert.match(slot.className,/filled/);
+  assert.match(slot.className,/reservoir/);
+  assert.equal((slot.innerHTML.match(/data-well=/g)||[]).length,12);
+  assert.match(slot.dataset.tip,/Hardware definition not resolved/);
+  assert.match(slot.attributes['aria-label'],/12-channel reservoir at position A1/);
+  assert.equal(pos.labware,null);
+  assert.equal(w.context._deckAreaType('96-well plate',null),'plate');
+  assert.equal(w.context._deckAreaType('epT.I.P.S. Motion Racks, 300 µL',null),'tiprack');
+  assert.equal(w.context._hasDeckLabware({id:'B2',labware:null,type:'empty',variable:'old_name'}),false);
+});
+
+test('a failed deck cannot be exported until a valid workspace is loaded',()=>{
+  const w=setup();
+  assert.equal(w.context.window.getWorkspaceProtocol().invalid,false);
+  vm.runInContext('_currentState = null;',w.context);
+  assert.equal(w.context.window.getWorkspaceProtocol().invalid,true);
+  vm.runInContext('_currentState = state;',w.context);
+  assert.equal(w.context.window.getWorkspaceProtocol().invalid,false);
+});
+
 test('a deck request timeout replaces loading with Retry and releases the busy state', async()=>{
   const w=setup(), container=element('div');
   container.replaceChildren=function(...children){this.children=children;this.innerHTML='';};
@@ -78,6 +103,9 @@ test('a deck request timeout replaces loading with Retry and releases the busy s
   assert.equal(container.children[1].textContent,'Retry loading deck');
   assert.equal(container.inert,false);
   assert.equal(w.context.window.getWorkspaceProtocol().pending,false);
+  assert.equal(w.context.window.getWorkspaceProtocol().invalid,true);
+  assert.equal(JSON.stringify(w.context.window.getWorkspaceProtocol().layout),JSON.stringify(w.context.state));
+  assert.equal(w.context.window.snapshotDeckWorkspace(),null); // Failed drafts cannot overwrite the saved deck.
 });
 
 test('saved protocols keep parameters and hardware fixed while their playback remains available', () => {
@@ -88,7 +116,7 @@ test('saved protocols keep parameters and hardware fixed while their playback re
   const nodes={'protocol-parameters':panel,'protocol-parameter-fields':fields};
   w.context.document.getElementById=id=>nodes[id] || null;
   w.context.state.parameters=[{id:'volume',label:'Volume',value:'10 µL'}];
-  w.context.state.instruments=[{name:'Pipette',model:'instrument_model'}];
+  w.context.state.instruments=[{name:'Pipette',model:'instrument_model',configurable:true}];
   vm.runInContext('_renderApplyBar=function(){}; _validateProtocolParameters=function(){};',w.context);
   w.context._renderProtocolParameters(w.context.state);
   assert.equal(fields.querySelector('input').readOnly,true);
@@ -96,7 +124,7 @@ test('saved protocols keep parameters and hardware fixed while their playback re
   const area=element('div');
   w.context._bindDeckArea(area,'a',{labware:'plate'});
   assert.equal(area.draggable,undefined);
-  assert.deepEqual(Object.keys(area.events),[]);
+  assert.deepEqual(Object.keys(area.events),['mousemove','mouseleave']);
   const before=JSON.stringify(w.context.state);
   w.context._moveDeckArea('a','b');
   w.context._applyChange('a','other plate','plate');
@@ -246,21 +274,21 @@ test('legacy parallel-channel dilution playback calculates every final well volu
   assert.equal(final.get('reservoir').get('A12').volume_ul,800);
 });
 
-test('well detail drawing clips component bands to the rounded interior and rounds display volumes', () => {
+test('well detail drawing shows an overhead photograph tinted by the mixed liquid', () => {
   const w=setup();
   const drawing=w.context._wellDetailDrawing({liquids:[{name:'Buffer',volume_ul:80},{name:'Sample',volume_ul:20}]},false,true);
-  assert.match(drawing,/height="80"/);
-  assert.match(drawing,/height="20"/);
-  assert.match(drawing,/clip-path="url\(#well-detail-interior\)"/);
-  assert.match(drawing,/<clipPath/);
+  assert.match(drawing,/plate-materials\.jpg/);
+  assert.match(drawing,/fill="rgb\(/);
+  assert.match(w.context._wellDetailDrawing({},false,true,'dark'),/viewBox="115 799/);
+  assert.match(w.context._wellDetailDrawing({},false,true,'reservoir'),/item-materials\.png/);
   assert.equal(w.context._formatWellVolume(33.333333333), '33.33 µL');
   assert.equal(w.context._formatWellVolume(0.000123456), '0.0001235 µL');
   assert.equal(w.context._formatWellVolume(100), '100 µL');
   assert.equal(w.context._formatWellVolume(undefined), 'volume unknown');
-  assert.equal(w.context._wellDetailDrawing({},false,false).includes('<rect'),false);
+  assert.equal(w.context._wellDetailDrawing({},false,false).includes('rgb('),false);
   assert.match(w.context._wellDetailDrawing({},true,true),/Tip present/);
   const unknown=w.context._wellDetailDrawing({liquids:[{name:'<script>bad</script>'}]},false,true);
-  assert.match(unknown,/height="100"/);
+  assert.match(unknown,/fill="rgb\(/);
   assert.equal(unknown.includes('<script>'),false);
 });
 
@@ -329,7 +357,8 @@ test('cached decks refresh playback and parameters without losing pending edits'
   const parameters = new Promise(resolve=>finishParameters=resolve);
   w.context.fetch = async (url, options) => ({ok:true,json:async()=>JSON.parse(options.body).refresh_parameters
     ? await parameters : cached});
-  await w.context.parseDeckFromCode('protocol');
+  const opening=w.context.parseDeckFromCode('protocol');
+  await new Promise(setImmediate);
   assert.equal(w.context.rendered, cached);
   assert.equal(cached._parameters_pending, true);
   vm.runInContext('_pendingChanges = [{type:"set_parameter",parameter_id:"amount",label:"Amount",new_value:"20 µL",old_value:"10 µL"}];', w.context);
@@ -339,7 +368,7 @@ test('cached decks refresh playback and parameters without losing pending edits'
   ]).flat();
   cached.positions[0].labware='custom';
   finishParameters({...cached,positions:[{id:'a',labware:'custom',well_count:20,well_rows:4,well_columns:5}],steps,initial_wells:[{slot:'a',well:'A1',occupied:true}],parameters:[{id:'amount',label:'Amount',value:'10 µL'}]});
-  await new Promise(setImmediate);
+  await opening;
   assert.equal(cached.parameters[0].value, '20 µL');
   assert.equal(vm.runInContext('_originalState.parameters[0].value', w.context), '10 µL');
   assert.equal(cached._parameters_pending, false);
@@ -579,13 +608,14 @@ test('linear carrier positions show the same plate visuals on first display', ()
   assert.equal(slot.dataset.id, 'carrier_0');
 });
 
-test('deck hardware has permanent labels and no hover tooltip handlers', () => {
+test('filled deck positions show only the item; details are a hover tooltip', () => {
   const w = setup();
   for (const type of ['plate', 'tiprack', 'tuberack', 'reservoir', 'module', 'trash', 'empty']) {
     const slot = w.context._createSlot({ id: 'a', type, labware: type === 'empty' ? null : '96_well_plate', labware_display: 'Sample plate' });
-    assert.equal(slot.events.pointerenter, undefined, type);
-    assert.equal(slot.events.focus, undefined, type);
-    if (type !== 'empty') assert.equal(slot.children.find(child => child.className === 'slot-labware-name').textContent, 'Sample plate');
+    assert.equal(slot.children.some(child => child.className === 'slot-labware-name'), false, type);
+    if (type === 'empty') { assert.equal(slot.events.mousemove, undefined); continue; }
+    assert.equal(typeof slot.events.mousemove, 'function', type);
+    assert.match(slot.dataset.tip, /Position a[\s\S]*Sample plate/, type);
   }
 });
 
@@ -630,19 +660,31 @@ test('dragging hardware preserves geometry and variables and tracks the code upd
   assert.equal(w.requests.length, 0);
 });
 
-test('plate dragging starts only outside the well grid and controls', () => {
+test('plate surfaces and wells allow dragging while separate controls stay clickable', () => {
   const w=setup();
   const plate=w.context._createSlot({id:'a',labware:'plate_api',type:'plate'});
-  let blocked=0, started=0;
+  let blocked=0,started=0;
   const drag={preventDefault(){blocked++;},dataTransfer:{setData(){started++;}}};
-  const grid={closest:selector=>selector==='button' ? null : {}};
-  plate.events.pointerdown({target:grid,preventDefault(){}});
-  plate.events.dragstart(drag);
-  assert.equal(blocked,1);
-  assert.equal(started,0);
-  plate.events.pointerdown({target:{closest:()=>null},preventDefault(){}});
-  plate.events.dragstart(drag);
+  const body={closest:()=>null};
+  plate.events.pointerdown({target:body});plate.events.dragstart(drag);
   assert.equal(started,1);
+  const well={closest:selector=>selector==='.deck-well' || selector==='button, input, select, textarea, a' ? {} : null};
+  plate.events.pointerdown({target:well});plate.events.dragstart(drag);
+  assert.equal(started,2);assert.equal(blocked,0);
+  const control={closest:selector=>selector==='button, input, select, textarea, a' ? {} : null};
+  plate.events.pointerdown({target:control});plate.events.dragstart(drag);
+  assert.equal(blocked,1);assert.equal(started,2);
+  plate.events.pointerdown({target:body});plate.events.dragstart(drag);
+  assert.equal(started,3);
+});
+
+test('well buttons explicitly participate in native plate dragging',()=>{
+  const w=setup();
+  const area=element('div'),well=element('button');well.className='deck-well';area.appendChild(well);
+  const remove=element('button');remove.className='deck-slot-remove';area.appendChild(remove);
+  w.context._bindDeckArea(area,'a',{labware:'plate_api',type:'plate'});
+  assert.equal(area.draggable,true);assert.equal(well.draggable,true);
+  assert.equal(remove.draggable,undefined);
 });
 
 test('moving a newly added plate preserves its wells and contents without protocol code', () => {
@@ -760,7 +802,9 @@ test('catalog schematics render non-well hardware without inventing plate conten
   assert.match(html,/Hardware schematic/);
   assert.match(html,/<ellipse /);
   assert.equal(/Well layout unspecified|deck-well/.test(html),false);
-  assert.equal(w.context._renderSlotInterior('plate',{visual}),html);
+  // Separate rendered instances need unique paint IDs; their geometry is identical.
+  const normalizePaintIds = value => value.replace(/deck-material-\d+-/g,'deck-material-instance-');
+  assert.equal(normalizePaintIds(w.context._renderSlotInterior('plate',{visual})),normalizePaintIds(html));
   w.context._applyChange('a','plate_api','hardware_api',{type:'plate',well_count:96,well_rows:8,well_columns:12});
   assert.equal(pos.visual,undefined);
   assert.match(w.context._renderSlotInterior(pos.type,pos),/96 wells/);
@@ -1020,4 +1064,351 @@ test('fullscreen shows the current protocol below the deck and restores the norm
   assert.equal(chat.inert, false);
   assert.equal(view.children[0].code, 'updated protocol');
   assert.equal(button.attributes['aria-pressed'], 'false');
+});
+
+test('discovered workspaces are cropped and compacted for readability, keeping item proportions', () => {
+  const w = setup();
+  const state = { platform: 'Instrument', workspace: { width: 200, height: 100, label: 'Documented context', shape: 'ellipse' },
+    positions: [{id:'stage',x:20,y:15,width:80,height:25,shape:'ellipse'},
+      {id:'plate',x:120,y:15,width:60,height:60,labware:'plate',type:'plate',aspect_ratio:1.5}] };
+  const deck = w.context._renderSpatial(state);
+  // The plate hugs its footprint (120..180 x 25..65); the 20-unit empty gap shrinks to 0.15 x 80 = 12.
+  const m = 0.04 * 152, box = {x: 20 - m, y: 15 - m, width: 152 + 2 * m, height: 50 + 2 * m};
+  assert.equal(Number(deck.style.aspectRatio), box.width / box.height);
+  assert.equal(deck.style.borderRadius, '12px');
+  assert.equal(deck.attributes['aria-label'], 'Documented context');
+  const [stage, plate] = deck.children;
+  assert.equal(stage.dataset.id, 'stage');
+  assert.equal(stage.style.left, `${100 * m / box.width}%`);
+  assert.equal(stage.style.width, `${100 * 80 / box.width}%`);
+  assert.equal(stage.style.borderRadius, '50%');
+  // The loaded plate hugs its 1.5 footprint, centred in its 60 x 60 position.
+  assert.equal(plate.style.width, `${100 * 60 / box.width}%`);
+  assert.equal(plate.style.height, `${100 * 40 / box.height}%`);
+  assert.equal(plate.style.top, `${100 * (25 - box.y) / box.height}%`);
+  assert.equal(plate.style.left, `${100 * (112 - box.x) / box.width}%`);
+});
+
+test('unknown physical geometry is explicit and does not invent positions', () => {
+  const w = setup();
+  const deck = w.context._renderSpatial({workspace:{width:100,height:100},positions:[]});
+  assert.match(deck.children[0].textContent, /Physical layout unavailable/);
+  assert.equal(deck.children.length, 1);
+});
+
+
+test('saved linear positions render even before any carriers are loaded', () => {
+  const w=setup();
+  const state={carriers:{items:[]},positions:[
+    {id:'track-a',row:0,col:0,type:'carrier_track'},
+    {id:'track-b',row:0,col:1,type:'carrier_track'},
+    {id:'fixed-station',row:0,col:2,fixed:true,module:'Fixed station'},
+  ]};
+  const before=JSON.stringify(state);
+  const deck=w.context._renderLinear(state);
+  const map=deck.children[1];
+  assert.equal(map.children.length,3);
+  assert.deepEqual(Array.from(map.children,slot=>slot.dataset.id),['track-a','track-b','fixed-station']);
+  assert.equal(map.children[2].dataset.fixed,'true');
+  assert.match(map.children[2].dataset.tip,/Fixed station/);
+  assert.match(deck.children[0].textContent,/wrapped across rows/);
+  assert.equal(JSON.stringify(state),before);
+});
+
+test('acoustic playback resolves total volume into documented droplet counts',()=>{
+  const w=setup();w.context.state._transfer_physics={mechanism:'acoustic_droplets',droplet_volume_nl:2.5};
+  const step={action:'transfer',volume:'4.2 µL',source:{slot:'source'},destination:{slot:'destination'}};
+  const transfer=w.context._dropletTransfer(step);
+  assert.equal(transfer.count,1680);assert.equal(transfer.dropNl,2.5);
+  assert.match(w.context._dropletSummary(transfer),/1,680 × 2.5 nL droplets/);
+  assert.match(w.context._dropletSummary(transfer),/4.2 µL total/);
+  assert.equal(w.context._dropletTransfer({...step,volume:'4200 nL'}).count,1680);
+  w.context.state._transfer_physics.droplet_volume_nl=25;
+  assert.equal(w.context._dropletTransfer(step).count,168);
+  assert.equal(w.context._dropletTransfer({...step,volume:'4.201 µL'}).invalid,true);
+  delete w.context.state._transfer_physics;
+  assert.equal(w.context._dropletTransfer(step),null);
+});
+test('spatial acoustic decks animate a bounded droplet stream rather than a full-volume pipette',()=>{
+  const w=setup(),animations=[];
+  w.context.state.layout_type='spatial';w.context.state._transfer_physics={mechanism:'acoustic_droplets',droplet_volume_nl:2.5};
+  const slots=['source','destination'].map((id,i)=>({dataset:{id},querySelector:()=>null,
+    getBoundingClientRect:()=>({left:10,top:100-i*80,width:20,height:20})}));
+  const container=element('div');container.scrollLeft=0;container.scrollTop=0;
+  container.querySelectorAll=()=>slots;container.getBoundingClientRect=()=>({left:0,top:0});
+  w.context.document.getElementById=id=>id==='deck-svg-container'?container:null;
+  w.context.document.createElement=tag=>{const e=element(tag);e.animate=(frames,options)=>animations.push({frames,options});return e;};
+  w.context._showTipAnimation({action:'transfer',volume:'4.2 µL',source:{slot:'source'},destination:{slot:'destination'}},{fill:'#7058bb'});
+  assert.equal(container.children.length,1);
+  const stream=container.children[0];assert.equal(stream.className,'anim-tip-overlay anim-droplet-stream');
+  assert.equal(stream.children.length,12);assert.equal(animations.length,12);
+  assert.ok(animations[11].options.delay>animations[0].options.delay);
+  assert.match(stream.attributes['aria-label'],/1,680/);
+  assert.ok(stream.children.every(drop=>drop.className==='droplet' && !drop.innerHTML));
+});
+
+test('fixed integrated instruments are excluded while configurable pipettes remain editable', () => {
+  const {context} = setup();
+  const state = {positions:[{id:'transducer',fixed:true,labware:'Acoustic transducer'}]};
+  assert.equal(context._configurableInstrument({name:'Acoustic transducer',model:'Integrated generator'},state),false);
+  assert.equal(context._configurableInstrument({name:'Pipette',model:'p300',mount:'left'},state),true);
+  assert.equal(context._configurableInstrument({model:'integrated',configurable:false},state),false);
+});
+
+test('paired inspection uses transfer physics and position evidence rather than manufacturer names', () => {
+  const {context} = setup();
+  const state = {platform:'Unlisted acoustic device',_transfer_physics:{mechanism:'acoustic_droplets'},positions:[
+    {id:'a',role:'source'},{id:'b',role:'destination'},{id:'fixed',fixed:true}
+  ]};
+  assert.equal(context._hasPairedInspection(state),true);
+  assert.equal(context._hasPairedInspection({...state,_transfer_physics:{mechanism:'pipetting'}}),false);
+  assert.equal(context._hasPairedInspection({...state,positions:[state.positions[0]]}),false);
+});
+
+test('photographic plates retain exact data-defined well counts and coordinates', () => {
+  const {context} = setup();
+  context.Image = class {};
+  for (const [rows,cols,role] of [[8,12,'destination'],[16,24,'source'],[32,48,'source']]) {
+    const surface=context._photographicPlate(rows,cols,role,1.5);
+    assert.equal(surface.style['--item-ratio'],'1.5');
+    const wells=surface.querySelectorAll('.deck-well');
+    assert.equal(wells.length,rows*cols);
+    assert.equal(wells[0].dataset.well,'A1');
+    assert.equal(wells.at(-1).dataset.well,rows===32?'AF48':rows===16?'P24':'H12');
+    assert.equal(wells[0].tag,'button');
+  }
+});
+
+test('photographic plate materials work in generic slots without changing physical coordinates', () => {
+  const {context} = setup();
+  context.Image = class {};
+  context.document.getElementById=id=>id==='deck-inspector'?element('aside'):null;
+  const pos={id:'stage-3',x:17,y:22,width:42,height:30,type:'plate',labware:'sample',well_count:96,well_rows:8,well_columns:12};
+  const before=JSON.stringify(pos);
+  const slot=context._createSlot(pos);
+  assert.equal(slot.dataset.id,'stage-3');
+  assert.equal(slot.querySelectorAll('.deck-well').length,96);
+  assert.equal(slot.querySelectorAll('canvas').length,1);
+  assert.equal(JSON.stringify(pos),before);
+});
+
+test('unknown well geometry is never replaced with a guessed photographic grid', () => {
+  const {context} = setup();
+  context.Image = class {};
+  context.document.getElementById=id=>id==='deck-inspector'?element('aside'):null;
+  const slot=context._createSlot({id:'unknown',type:'plate',labware:'Unknown plate',well_count:96});
+  assert.equal(slot.querySelectorAll('canvas').length,0);
+  assert.equal(slot.querySelectorAll('.deck-well').length,0);
+});
+
+test('single-row reservoirs fill their footprint with long channels and retain well addresses', () => {
+  const {context}=setup();
+  // Saved OT-2 and epMotion reservoirs have their own documented footprints.
+  for (const aspect_ratio of [1.4946,1.49462]) {
+    const svg=context._renderMiniPlate({well_count:12,well_rows:1,well_columns:12,aspect_ratio},'mini-well',true);
+    const height=12/aspect_ratio;
+    assert.ok(svg.includes(`viewBox="0 0 12 ${height}"`));
+    assert.ok(svg.includes(`height="${height-.16}"`));
+    assert.match(svg,/12 reservoir channels/);
+    assert.equal((svg.match(/data-well=/g)||[]).length,12);
+    assert.match(svg,/data-well="A1"/);
+    assert.match(svg,/data-well="A12"/);
+    assert.doesNotMatch(svg,/<circle/);
+  }
+  const unknown=context._renderMiniPlate({well_count:12,well_rows:1,well_columns:12},'mini-well',true);
+  assert.match(unknown,/viewBox="0 0 12 1"/);
+  const tips=context._renderMiniPlate({well_count:96,well_rows:8,well_columns:12,aspect_ratio:1.4946},'mini-tip');
+  assert.match(tips,/viewBox="0 0 12 8"/);
+  assert.equal((tips.match(/data-well=/g)||[]).length,96);
+});
+
+test('inspector shows a zoomed subpart with its identity and current contents', () => {
+  const {context,state} = setup();
+  const panel=element('section'); panel.replaceChildren=function(){this.children=[];};
+  context.document.getElementById=id=>id==='deck-inspector'?element('aside'):id==='well-details'?panel:null;
+  vm.runInContext('_selectedWell={slot:"1",well:"A1"};',context);
+  const selectedState={positions:[{id:'1',labware:'Sample plate',type:'plate'}]};
+  const contents=new Map([['1',new Map([['A1',{occupied:true,volume_ul:4.2,liquids:[{name:'Buffer',volume_ul:4.2}]}]])]]);
+  context._renderWellDetails(selectedState,contents);
+  const lines=panel.querySelectorAll('p');
+  assert.equal(lines.length,2);
+  assert.equal(lines[0].textContent,'Well A1 · Sample plate · 1');
+  assert.match(lines[1].textContent,/Liquid present · 4.2 µL · Buffer: 4.2 µL/);
+  assert.equal(panel.querySelectorAll('.well-detail-drawing').length,1);
+  assert.match(panel.querySelector('.inspector-subpart-preview').innerHTML,/Well with liquid/);
+  contents.get('1').set('A1', {occupied:false,volume_ul:0});
+  context._renderWellDetails(selectedState,contents);
+  assert.equal(panel.querySelectorAll('.inspector-subpart-preview').length,1);
+  assert.match(panel.querySelector('.inspector-subpart-preview').innerHTML,/Empty well/);
+  selectedState.positions[0].type='tiprack';
+  contents.get('1').set('A1', {occupied:true});
+  context._renderWellDetails(selectedState,contents);
+  assert.match(panel.querySelector('.inspector-subpart-preview').innerHTML,/Tip present/);
+  contents.get('1').set('A1', {occupied:false});
+  context._renderWellDetails(selectedState,contents);
+  assert.match(panel.querySelector('.inspector-subpart-preview').innerHTML,/Empty tip position/);
+  context._inspectDeckItem('1',selectedState.positions[0],element('div'));
+  assert.equal(panel.querySelectorAll('.inspector-subpart-preview').length,0);
+});
+
+test('empty deck positions open the chooser by click or keyboard with the inspector present', () => {
+  const {context}=setup();
+  context.document.getElementById=id=>id==='deck-inspector'?element('aside'):null;
+  const calls=[];
+  context._showSelector=(...args)=>calls.push(args);
+  context._inspectDeckItem=()=>assert.fail('Empty position should open the chooser directly');
+  for (const pos of [{id:'a',type:'empty'},{id:'holder',type:'empty',module:'Integrated plate holder'}]) {
+    const area=context._createSlot(pos);
+    area.events.click();
+    area.events.keydown({target:area,key:'Enter',preventDefault(){}});
+    assert.deepEqual(calls.splice(0),[[pos.id,null],[pos.id,null]]);
+  }
+});
+
+test('loading labware preserves wrapped track cell dimensions and physical addresses', () => {
+  const w=setup();
+  const positions=Array.from({length:55},(_,i)=>({id:String(i+1),row:0,col:i,type:'carrier_track',labware:null}));
+  const state={layout_type:'linear',carriers:{items:[]},positions};
+  w.context.state=state;
+  vm.runInContext('_currentState=state; _renderApplyBar=function(){};',w.context);
+  const before=w.context._renderLinear(state);
+  w.context._applyChange('4','sample_plate',null,{type:'plate',name:'Sample plate',well_count:96,well_rows:8,well_columns:12,aspect_ratio:1.5});
+  const after=w.context._renderLinear(state);
+  assert.equal(after.children[1].children.length,55);
+  assert.equal(after.children[1].style.gridTemplateColumns,before.children[1].style.gridTemplateColumns);
+  const item=after.children[1].children[3];
+  assert.equal(item.dataset.id,'4');
+  assert.equal(item.style.height,'180px');
+  assert.equal(item.style.height,before.children[1].children[3].style.height);
+  assert.equal(after.children[1].classList.contains('deck-track-overview'),true);
+  assert.deepEqual(Array.from(state.positions,pos=>[pos.id,pos.row,pos.col]),Array.from(positions,pos=>[pos.id,0,Number(pos.id)-1]));
+});
+
+test('a clean acoustic plate holder restricts suggestions to plates without brand-name rules', () => {
+  const {context}=setup();
+  const state={platform:'Any acoustic device',positions:[{id:'Source Plate Gripper Stage',type:'empty',module:'Universal Insert'}],_transfer_physics:{mechanism:'acoustic_droplets'}};
+  context.state=state; vm.runInContext('_currentState=state;',context);
+  const position=context._catalogPosition('Source Plate Gripper Stage');
+  assert.deepEqual(Array.from(position.allowed_types),['plate']);
+  const catalog={categories:[{name:'Plates',items:[{id:'source',name:'Source plate',type:'plate'}]},
+    {name:'Tips',items:[{id:'tips',name:'Tips',type:'tiprack'}]},
+    {name:'Reservoirs',items:[{id:'reservoir',name:'Reservoir',type:'reservoir'}]},
+    {name:'Unknown',items:[{id:'unknown',name:'Unclassified hardware'}]}]};
+  const result=context._catalogForPosition(catalog,position);
+  assert.equal(result.categories.length,1);
+  assert.equal(result.categories[0].items[0].id,'source');
+  assert.equal(catalog.categories.length,4);
+  assert.equal(context._catalogForPosition(catalog,null),catalog);
+});
+
+test('integrated plate interfaces remain plate-only without an attached protocol or physics', () => {
+  const {context}=setup();
+  context.state={positions:[{id:'Destination Plate Gripper',type:'empty',module:'Integrated inversion mechanism'}]};
+  vm.runInContext('_currentState=state;',context);
+  assert.deepEqual(Array.from(context._catalogPosition('Destination Plate Gripper').allowed_types),['plate']);
+});
+
+test('deck preparation displays an animated brand item and keeps an existing deck during updates',()=>{
+  const w=setup(),container=element('div');
+  const existing=element('section');container.appendChild(existing);
+  w.context.document.getElementById=id=>id==='deck-svg-container'?container:null;
+  w.context.window.workspace={analyzingIcon:()=>{const icon=element('svg');icon.className='liquid-handler-logo is-analyzing';return icon;}};
+  w.context._showLoading(true);
+  assert.equal(container.children[0],existing);
+  const loading=container.children[1];
+  assert.equal(loading.className,'deck-loading-inline');
+  assert.equal(loading.attributes.role,'status');
+  assert.equal(loading.children[0].className,'liquid-handler-logo is-analyzing');
+  assert.match(loading.children[1].textContent,/Preparing/);
+});
+
+test('spatial decks retain fixed positions before and after a chat reply without protocol steps', () => {
+  const w = setup(), inspector = element('aside');
+  w.context.document.getElementById = id => id === 'deck-inspector' ? inspector : null;
+  const state = {platform:'Device',layout_type:'spatial',workspace:{width:100,height:80},steps:[],positions:[
+    {id:'upper',x:10,y:10,width:60,height:12,type:'fixed',fixed:true,labware:'Upper loading support'},
+    {id:'lower',x:10,y:40,width:60,height:12,type:'fixed',fixed:true,labware:'Lower loading support'}]};
+  const before = JSON.stringify(state);
+  const deck = w.context._renderSpatial(state);
+  assert.deepEqual(Array.from(deck.children, slot => slot.dataset.id), ['upper','lower']);
+  assert.equal(deck.children[0].draggable, false);
+  assert.equal(deck.children[1].draggable, false);
+  assert.equal(JSON.stringify(state), before);
+});
+
+test('nonconfigurable hardware is hidden while fixed loadable interfaces remain visible', () => {
+  const w = setup();
+  const state = {workspace:{width:100,height:100},positions:[
+    {id:'loading-interface',fixed:true,configurable:true,x:0,y:0,width:40,height:20},
+    {id:'internal-mechanism',fixed:true,configurable:false,labware:'Built-in mechanism',x:10,y:60,width:20,height:20}]};
+  assert.deepEqual(Array.from(w.context._renderSpatial(state).children, item => item.dataset.id), ['loading-interface']);
+  assert.equal(w.context._configurableInstrument({name:'Internal mechanism',mount:null},state),false);
+  assert.equal(w.context._configurableInstrument({name:'User accessory',configurable:true},state),true);
+  assert.equal(w.context._configurableInstrument({name:'Built-in mechanism',configurable:false,mount:'internal'},state),false);
+  assert.equal(w.context._renderInstruments([]).children.length,0);
+});
+
+
+test('fixed configurable holders allow moving and removing plates without moving the holders',()=>{
+  const w=setup();
+  Object.assign(w.context.state.positions[0],{fixed:true,configurable:true,labware:'plate_api',type:'plate',well_count:96,well_rows:8,well_columns:12});
+  Object.assign(w.context.state.positions[1],{fixed:true,configurable:true,type:'empty',labware:null});
+  vm.runInContext('_renderApplyBar=function(){};',w.context);
+  const loaded=w.context._createSlot(w.context.state.positions[0]);
+  assert.equal(loaded.draggable,true);
+  assert.ok(loaded.querySelector('.deck-slot-remove'));
+  const empty=w.context._createSlot(w.context.state.positions[1]);
+  loaded.events.dragstart({dataTransfer:{setData(){}}});
+  empty.events.drop({preventDefault(){}});
+  assert.equal(w.context.state.positions[0].labware,undefined);
+  assert.equal(w.context.state.positions[1].labware,'plate_api');
+  for(const pos of w.context.state.positions){assert.equal(pos.fixed,true);assert.equal(pos.configurable,true);}
+  const moved=w.context._createSlot(w.context.state.positions[1]);
+  moved.querySelector('.deck-slot-remove').events.click({stopPropagation(){}});
+  assert.equal(w.context.state.positions[1].labware,null);
+  assert.equal(w.context.state.positions[1].fixed,true);
+  assert.equal(w.context._createSlot({id:'built-in',configurable:false,labware:'integrated'}).draggable,false);
+});
+
+test('paired inspection includes fixed configurable loading interfaces',()=>{
+  const w=setup();
+  const state={_transfer_physics:{mechanism:'acoustic_droplets'},positions:[
+    {id:'source',fixed:true,configurable:true,labware:'source_plate',type:'plate'},
+    {id:'destination',fixed:true,configurable:true,labware:'destination_plate',type:'plate'},
+    {id:'internal',fixed:true,configurable:false,labware:'internal mechanism'}]};
+  assert.equal(w.context._hasPairedInspection(state),true);
+  const deck=w.context._renderPairedInspection(state);
+  assert.equal(deck.children.filter(item=>item.draggable===true).length,2);
+});
+
+test('workspace snapshots restore labware, pending edits and the discard baseline without fetching',()=>{
+  const w=setup();
+  vm.runInContext(`
+    _currentCode = null; _originalCode = null;
+    _originalState = JSON.parse(JSON.stringify(state));
+    _currentState.positions[0].labware = 'reservoir';
+    _pendingChanges = [{type:'add_labware',slot:'a',new:'reservoir'}];
+    savedWorkspace = window.snapshotDeckWorkspace();
+    _currentState.positions[0].labware = 'other plate';
+    clearDeckPanel = function() {};
+    _openDeckPanel = function() {};
+    window.restoreDeckWorkspace(savedWorkspace);
+  `,w.context);
+  assert.equal(w.context.rendered.positions[0].labware,'reservoir');
+  assert.equal(vm.runInContext('_pendingChanges[0].new',w.context),'reservoir');
+  assert.equal(vm.runInContext('_originalState.positions[0].labware',w.context),undefined);
+  assert.equal(w.context.window.getWorkspaceProtocol().code,null);
+  assert.equal(w.requests.length,0);
+});
+
+test('current step is outside the playback banner in the separate row below the header',()=>{
+  const w=setup(),panel=element('aside'),frame=element('div'),banner=element('div'),stepRow=element('div');
+  frame.className='deck-device-frame';panel.appendChild(frame);
+  w.context.document.getElementById=id=>({'deck-panel':panel,'deck-playback-host':banner,'deck-playback-step-host':stepRow}[id] || null);
+  w.context._initAnimation(w.context.state);
+  assert.equal(banner.children.length,1);
+  assert.equal(banner.querySelector('.anim-step-desc'),null);
+  assert.equal(stepRow.children.length,1);
+  assert.equal(stepRow.children[0].id,'anim-step-desc');
+  assert.equal(stepRow.children[0].attributes.role,'status');
 });

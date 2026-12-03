@@ -90,9 +90,9 @@ The **Export** menu writes the checked protocol in pythonLab (`biobot/exporters.
 ![BioBot simulator-centred workflow](docs/protocol_workflow.png)
 
 **Figure — Simulator-centred workflow.** (A) *Design.* BioBot identifies the device and
-opens its empty deck from the shared deck library, asks for missing values, and the LLM
+opens its empty deck, drawn from the device documentation (kept in the shared deck library), asks for missing values, and the LLM
 writes the protocol in the BioBot language from the device documentation. Deterministic
-code expands and checks it (wells, volumes, pipette range, tips), then compares its final
+code expands and checks it (deck positions, wells, volumes, pipette range, tips), then compares its final
 well volumes with an expected state that the LLM wrote from the request alone, without
 seeing the program. Failures go back to the LLM (≤ 3 attempts). (B) *Simulate.* The saved
 protocol is expanded into the deck and playback. A parameter change re-expands it instantly,
@@ -101,7 +101,7 @@ LLM generates device code from the user's request and questionnaire answers, enr
 with the parameters and deck set in the simulator (no BioBot code is given), which is validated by the vendor simulator when one exists,
 otherwise by LLM review (≤ 5 repairs). The code is then translated back into the BioBot
 language, and its liquid movements must match the protocol's; if not, it is regenerated
-once with the difference. Device code is generated only at export: the simulator plays,
+once with the difference, and any remaining difference is shown as a warning. Device code is generated only at export: the simulator plays,
 and the system saves, the protocol.
 
 Sources: `docs/protocol_workflow.svg` (editable), `.pdf` (vector) and `.png` (400 dpi),
@@ -120,3 +120,17 @@ Sources: `docs/protocol_workflow.svg` (editable), `.pdf` (vector) and `.png` (40
 | Other deck edits | `deck_visualizer.update_code_from_changes` | yes |
 | Device code, validation | `main_rag.run_query_and_fix` (via `/protocol/export`) | yes |
 | Read-back comparison | `main_rag.read_back_difference`, `protocol_lang.movements` | read-back only |
+
+## General instrument operations
+
+A protocol may contain `device_op` instructions for any documented operation of a programmable biology instrument. It does not need liquid transfers, pipettes, wells or sample holders when those are irrelevant:
+
+```json
+{"device":"Selected physical model","parameters":{"exposure_ms":25},"program":[
+  {"device_op":{"name":"documented acquisition operation","parameters":{"exposure_ms":"{exposure_ms}","mode":"documented mode"},"description":"Acquire the requested measurement"}}
+]}
+```
+
+Operation names, settings and limits come from the selected model's documentation. `at` optionally references a declared labware ID; `with` optionally references a declared instrument ID. Parameters are scalar values, with expressions expanded from protocol parameters. `device_op` constraints can check the resolved setting names plus `action`, `operation` and `instrument`. This checks declared constraints, not the device's physical or scientific behavior.
+
+Physical workspace context is discovered from references and stored as data. New layouts use coordinates and drawing primitives with source attribution, rather than selecting a predefined physical context. Existing saved layouts remain available.

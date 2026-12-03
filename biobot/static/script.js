@@ -18,6 +18,7 @@ let chatLoadVersion = 0;
 let autoScrollEnabled = true;
 
 window.syncChatActivity = syncChatActivity;
+document.addEventListener("visibilitychange", () => syncChatActivity());
 function syncChatActivity() {
   const job = chatJobs.get(currentChatId);
   isTyping = job?.status === "running";
@@ -25,13 +26,36 @@ function syncChatActivity() {
   chatRequestDone = isTyping ? job.done : Promise.resolve();
   sendBtn.disabled = isTyping;
   const stopBtn = document.getElementById("stop-btn");
-  if (stopBtn) stopBtn.hidden = !isTyping;  // stop is offered while this chat is answering
+  if (stopBtn) {
+    stopBtn.hidden = !isTyping;
+    stopBtn.disabled = !!job?.stopping;
+    stopBtn.title = job?.stopping ? 'Stopping…' : 'Stop';
+    stopBtn.setAttribute('aria-label',stopBtn.title);
+  }
   window.workspace?.syncActions();
+  const visible = document.visibilityState !== "hidden"
+    && !document.body?.classList.contains?.("landing") && !window.workspace?.readOnly
+    && !document.getElementById("chat-panel")?.classList.contains?.("chat-collapsed");
+  if (visible && job && ["done", "error"].includes(job.status) && !job.seen) {
+    job.seen = true;
+    fetch(`/chat/${currentChatId}/read`, {method:"POST"}).catch(console.error);
+  }
+  const history = syncChatActivity.history || new Map([...chatListElem.children].map(row=>[row.dataset.chatId,{status:row.dataset.runStatus}]));
+  let unread = 0;
+  for (const [id, saved] of history) {
+    const activity = chatJobs.get(id) || saved;
+    if (["done", "error"].includes(activity.status) && !activity.seen && !(visible && id === currentChatId)) unread++;
+  }
+  const badge = document.getElementById("history-unread-count");
+  if (badge) {badge.hidden = !unread; badge.textContent = unread > 99 ? "99+" : String(unread);}
+  const label = unread ? `History and saved protocols, ${unread} unread ${unread === 1 ? "result" : "results"}` : "History and saved protocols";
+  document.getElementById("sidebar-toggle")?.setAttribute("aria-label", label);
+  document.getElementById("sidebar-toggle")?.setAttribute("title", label);
   for (const row of chatListElem.children) {
     row.querySelector(".chat-status")?.remove();
     let activity = chatJobs.get(row.dataset.chatId) || {status:row.dataset.runStatus};
     if (activity?.status !== "running" && window.exportingChats?.has(row.dataset.chatId)) activity = {status:"exporting"};
-    if (!activity?.status || activity.status === "read") continue;
+    if (!activity?.status || activity.status === "read" || activity.seen) continue;
     const dot = document.createElement("span");
     dot.className = `chat-status ${activity.status}`;
     const label = {running:"In progress", done:"Finished", error:"An issue occurred", exporting:"Generating code"}[activity.status];
@@ -144,6 +168,13 @@ if (sidebarToggle) {
 if (sidebarOverlay) {
   sidebarOverlay.addEventListener("click", closeSidebar);
 }
+
+document.addEventListener("keydown", event => {
+  if (event.key === "Escape" && sidebar.classList.contains("open")) {
+    closeSidebar();
+    sidebarToggle?.focus();
+  }
+});
 
 const sidebarCollapseBtn = document.getElementById("sidebar-collapse-btn");
 function setSidebarCollapsed(collapsed) {
@@ -630,7 +661,8 @@ function renderChatMessages(messages, target = chatHistoryElem) {
             botDiv.appendChild(textP);
           }
           // The code block itself
-          botDiv.appendChild(buildDeckLink(match[2]));
+          if (match[1].toLowerCase() === "text") botDiv.appendChild(document.createTextNode(match[2]));
+          else botDiv.appendChild(buildDeckLink(match[2]));
           lastIndex = codeBlockRegex.lastIndex;
         }
 
@@ -658,13 +690,14 @@ function renderChatMessages(messages, target = chatHistoryElem) {
 async function resumeChatRun(chat) {
   if (chatJobs.has(chat.chat_id)) return;
   const view = document.createElement("div"); view.className = "chat-session-view";
-  const job = {view, status:"running", done:Promise.resolve(), device:chat.device};
+  const job = {view, status:"running", done:Promise.resolve(), device:chat.device, runId:chat.run.id};
   chatJobs.set(chat.chat_id, job);
   syncChatActivity();
   try {
     const response = await fetch(`/chat/${chat.chat_id}`);
     if (!response.ok) throw new Error("Could not reconnect to this chat.");
     const messages = await response.json();
+    if (job.stopRequested) return;
     renderChatMessages(messages.filter(message => message.id <= chat.run.message_id), view);
     await sendMessage({resume:chat.run, chatId:chat.chat_id});
   } catch (error) {
@@ -678,6 +711,7 @@ async function resumeChatRun(chat) {
 async function loadChatHistory(chatId) {
   if (!chatId) return;
   const loadVersion = ++chatLoadVersion;
+  window.workspace?.rememberDeck?.();
   currentChatId = chatId;
   window.workspace?.switchChat();
   localStorage.setItem("lastChatId", chatId);
@@ -701,11 +735,12 @@ async function loadChatHistory(chatId) {
     fetch(`/chat/${chatId}/read`, {method:"POST"}).catch(console.error);
     const row = Array.from(chatListElem.children).find(row=>row.dataset.chatId === chatId);
     if (row) row.dataset.runStatus = "read";
+    syncChatActivity.history?.set(chatId, {status:"read", seen:true});
   }
   syncChatActivity();
   if (job) {
     chatHistoryElem.appendChild(job.view);
-    window.workspace?.restoreChat(chatId, job.device);
+    await window.workspace?.restoreChat(chatId, job.device);
     return;
   }
 
@@ -723,7 +758,7 @@ async function loadChatHistory(chatId) {
     const messages = await res.json();
     if (currentChatId !== chatId || loadVersion !== chatLoadVersion) return;
     renderChatMessages(messages);
-    window.workspace?.restoreChat(chatId);
+    await window.workspace?.restoreChat(chatId);
   } catch (e) {
     alert(e.message);
   }
@@ -744,6 +779,7 @@ async function trashChat(chatId, row) {
   try {
     const response = await fetch(`/chat/${chatId}`, { method: "DELETE" });
     if (!response.ok) throw new Error("Could not move the conversation to Trash.");
+    syncChatActivity.history?.delete(chatId);
     if (chatId === currentChatId) {
       chatRequestController?.abort();
       await chatRequestDone;
@@ -783,19 +819,28 @@ document.querySelectorAll('.modal-backdrop').forEach(backdrop => {
 // --- Refresh chat list ---
 async function refreshChatList() {
   const trashView = showingTrash;
-  const res = await fetch(trashView ? "/chats?trashed=1" : "/chats");
-  if (!res.ok) return [];
-
-  const chatList = await res.json();
+  const status = document.getElementById("chat-list-status");
+  let chatList;
+  try {
+    const res = await fetch(trashView ? "/chats?trashed=1" : "/chats", {cache:"no-store"});
+    if (!res.ok) throw new Error("Could not load your conversations. Use Refresh recent chats to retry.");
+    chatList = await res.json();
+    if (!Array.isArray(chatList)) throw new Error("The conversation list could not be read. Please retry.");
+  } catch (error) {
+    if (status) {status.hidden=false;status.textContent=error.message;}
+    return [];
+  }
   if (trashView !== showingTrash) return [];
-  chatListElem.innerHTML = "";
+  const rows = [];
+  if (!trashView) syncChatActivity.history = new Map(chatList.map(chat=>[chat.chat_id,
+    {status:(chat.run || chat.preparation)?.status || "read", seen:!!(chat.run || chat.preparation)?.seen}]));
 
   for (const chat of chatList) {
-    window.workspace?.rememberChat(chat);
     if (!trashView && chat.run?.status === "running") resumeChatRun(chat);
     const li = document.createElement("li");
     li.dataset.chatId = chat.chat_id;
-    li.dataset.runStatus = chat.run && !chat.run.seen ? chat.run.status : "read";
+    const activity=chat.run || chat.preparation;
+    li.dataset.runStatus = activity && !activity.seen ? activity.status : "read";
 
     const nameSpan = document.createElement("span");
     nameSpan.className = "chat-name";
@@ -834,7 +879,7 @@ async function refreshChatList() {
         event.stopPropagation();
         restoreChat(chat.chat_id);
       };
-      chatListElem.appendChild(li);
+      rows.push(li);
       continue;
     }
 
@@ -892,20 +937,35 @@ async function refreshChatList() {
       });
     };
 
-    chatListElem.appendChild(li);
+    rows.push(li);
   }
 
   if (trashView && !chatList.length) {
     const empty = document.createElement("li");
     empty.className = "chat-list-empty";
     empty.textContent = "Trash is empty";
-    chatListElem.appendChild(empty);
+    rows.push(empty);
+  }
+  chatListElem.replaceChildren(...rows);
+  if (status) {status.hidden=true;status.textContent="";}
+  const count = document.getElementById("recent-chat-count");
+  if (count && !trashView) count.textContent = String(chatList.length);
+  for (const chat of chatList) {
+    try {window.workspace?.rememberChat(chat);} catch (error) {console.error("Chat metadata update failed:",error);}
   }
   syncChatActivity();
   selectChatListItem(currentChatId);
   window.workspace?.refreshTrash();
+  clearTimeout(refreshChatList.preparationTimer);
+  if (!trashView && chatList.some(chat=>chat.preparation?.status === "running")) {
+    refreshChatList.preparationTimer = setTimeout(() => refreshChatList(), 3000);
+  }
   return chatList;
 }
+
+document.getElementById("refresh-chats")?.addEventListener("click", event => {
+  event.preventDefault(); event.stopPropagation(); refreshChatList();
+});
 
 // --- Select chat in sidebar ---
 function selectChatListItem(chatId) {
@@ -918,6 +978,7 @@ function selectChatListItem(chatId) {
 async function createNewChat({persist = true} = {}) {
   chatLoadVersion++;
   setTrashView(false);
+  window.workspace?.rememberDeck?.();
   currentChatId = null;
   localStorage.removeItem("lastChatId");
   chatHistoryElem.replaceChildren();
@@ -994,11 +1055,13 @@ async function sendMessage(edit = {}) {
     try { await window.workspace?.ensureChat(); }
     catch (error) { if (error.name !== "AbortError") alert(error.message); return; }
   }
+  if (!edit.resume) await window.workspace?.rememberDeck?.();
   if (!edit.resume && (!currentChatId || isTyping)) return;
   if (!edit.resume) window.workspace?.enterChat();
   const chatId = edit.chatId || currentChatId;
   const requestController = new AbortController();
   let finishChatRequest;
+  let markStarted;
   const view = chatJobs.get(chatId)?.view || document.createElement("div");
   view.className = "chat-session-view";
   if (!chatJobs.has(chatId)) {
@@ -1006,11 +1069,14 @@ async function sendMessage(edit = {}) {
     chatHistoryElem.appendChild(view);
   }
   const resumedDevice = chatJobs.get(chatId)?.device;
-  const job = {view, controller:requestController, status:"running", done:new Promise(resolve => finishChatRequest = resolve)};
+  const job = {view, controller:requestController, status:"running", done:new Promise(resolve => finishChatRequest = resolve),
+    started:new Promise(resolve => markStarted = resolve)};
   chatJobs.set(chatId, job);
   syncChatActivity();
   const addReply = (text, sender, id) => addMessage(text, sender, id, view);
   const deckLayout = edit.resume ? undefined : window.workspace?.generationLayout();
+  const workspaceProtocol = edit.resume ? undefined : window.getWorkspaceProtocol?.()?.code;
+  const workspaceSnapshot = edit.resume ? undefined : window.workspace?.requestSnapshot?.();
   const device = edit.resume ? resumedDevice : window.workspace?.deviceContext;
   job.device = device;
 
@@ -1041,13 +1107,13 @@ async function sendMessage(edit = {}) {
   let isRagResponse = false;
   let finalRagCode = null;
   let replyBuffer = "";
-  let replyMode = null;
+  let replyMode = null, replyFormat = null;
 
   try {
     const res = await fetch(`/chat/${chatId}/stream`, edit.resume ? {signal:requestController.signal} : {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ message, message_id: edit.messageId, deck_layout: deckLayout, device, debug: document.getElementById("debug-logs")?.checked === true }),
+      body: JSON.stringify({ message, message_id: edit.messageId, deck_layout: deckLayout, workspace_protocol: workspaceProtocol, workspace_snapshot: workspaceSnapshot, device, debug: document.getElementById("debug-logs")?.checked === true }),
       signal: requestController.signal,
     });
 
@@ -1074,11 +1140,21 @@ async function sendMessage(edit = {}) {
     }
     const messageId = Number(res.headers.get("X-User-Message-Id"));
     job.runId = res.headers.get("X-Chat-Run-Id");
+    markStarted(job.runId);
     if (userDiv) renderUserMessage(userDiv, message, messageId || edit.messageId);
     if (!res.body) throw new Error("No response body");
 
     for await (const part of readChatReply(res.body)) {
+      if (job.stopRequested) continue;
       if (part.type === "status") {
+        if (part.content.startsWith("__FORMAT__:")) {
+          replyFormat = part.content.slice("__FORMAT__:".length);
+          continue;
+        }
+        if (part.content.startsWith("__DECK_UPDATED__:")) {
+          window.workspace?.deckUpdated?.(chatId, JSON.parse(part.content.slice("__DECK_UPDATED__:".length)));
+          continue;
+        }
         if (part.content.startsWith("__DEVICE__:")) {
           const device = part.content.slice("__DEVICE__:".length);
           window.preloadHardwareCatalog?.(device);
@@ -1116,7 +1192,8 @@ async function sendMessage(edit = {}) {
         const markers = ["__QUESTIONS__:", "__FAILED_CODE__:"];
         if (markers.some(marker => marker.startsWith(replyBuffer) && marker !== replyBuffer)) continue;
         replyMode = replyBuffer.startsWith(markers[0]) ? "questions"
-          : replyBuffer.startsWith(markers[1]) ? "failed" : isRagResponse ? "code" : "text";
+          : replyBuffer.startsWith(markers[1]) ? "failed"
+          : replyFormat ? (replyFormat === "text" ? "text" : "code") : isRagResponse ? "code" : "text";
       }
       if (replyMode === "text") {
         appendChunkToBotMessage(botDiv, replyBuffer);
@@ -1124,6 +1201,7 @@ async function sendMessage(edit = {}) {
       }
     }
 
+    if (job.stopRequested) return;
     if (!firstChunkReceived) throw new Error("No answer was received. Please retry your request.");
     if (replyMode === "text" && botDiv._buffer && !botDiv._buffer.startsWith("```")) {
       botDiv.appendChild(document.createTextNode(botDiv._buffer));
@@ -1155,14 +1233,21 @@ async function sendMessage(edit = {}) {
     if (currentChatId === chatId && finalRagCode && window.parseDeckFromCode) {
       const links = botDiv.querySelectorAll(".protocol-deck-link");
       const link = links.length ? links[links.length - 1] : null;
-      window.parseDeckFromCode(finalRagCode, link);
+      const deck = await window.parseDeckFromCode(finalRagCode, link);
+      if (deck === false) throw new Error("The protocol was generated, but its deck could not be loaded. Use Retry in the workspace.");
+    }
+    if (replyMode === "code" && job.status !== "error") {
+      const confirmation = document.createElement("p");
+      confirmation.textContent = "Your protocol, deck and playback are ready.";
+      botDiv.appendChild(confirmation);
     }
     await refreshChatList();
     if (requestController.signal.aborted) return;
     selectChatListItem(currentChatId);
 
   } catch (err) {
-    job.status = "error";
+    if (job.stopRequested) {job.status = 'stopped'; return;}
+    job.status = 'error';
     if (err.name === "AbortError") return;
     clearInterval(thinkingInterval);
     const thinkingElem = view.querySelector("#thinking-message");
@@ -1172,24 +1257,47 @@ async function sendMessage(edit = {}) {
     appendChunkToBotMessage(errorDiv, "Error: " + err.message);
     console.error(err);
   } finally {
+    markStarted(null);
     edit.questionnaireSummary?.querySelector(".summary-generating")?.remove();
     statusDiv?.remove();
     clearInterval(thinkingInterval);
     view.querySelector("#thinking-message")?.remove();
-    if (job.status === "running") job.status = "done";
+    if (job.status === "running") job.status = job.stopRequested ? 'stopped' : 'done';
     finishChatRequest();
+    syncChatActivity();
+  }
+}
+
+async function stopChatAnswer() {
+  const chatId = currentChatId;
+  const job = chatJobs.get(chatId);
+  if (!job || job.status !== 'running' || job.stopping) return;
+  job.stopping = true;
+  job.stopRequested = true;
+  syncChatActivity();
+  try {
+    const runId = job.runId || await job.started;
+    if (!runId) return;
+    const response = await fetch(`/chat/${chatId}/stop`, {method:'POST',
+      headers:{'Content-Type':'application/json'},body:JSON.stringify({run_id:runId})});
+    if (!response.ok) throw new Error('Could not stop the response. Please try again.');
+    job.status = 'stopped';
+    job.controller?.abort();
+    addMessage('','bot',null,job.view).textContent = 'Stopped by the user.';
+  } catch (error) {
+    job.stopRequested = false;
+    addMessage('','bot',null,job.view).textContent = error.message;
+  } finally {
+    job.stopping = false;
     syncChatActivity();
   }
 }
 
 // --- Event Listeners ---
 sendBtn.addEventListener("click", sendMessage);
-document.getElementById("stop-btn")?.addEventListener("click", async () => {
-  if (!currentChatId) return;
-  try { await fetch(`/chat/${currentChatId}/stop`, {method: "POST"}); } catch (_) {}
-});
+document.getElementById("stop-btn")?.addEventListener("click", stopChatAnswer);
 userInputElem.addEventListener("keydown", (e) => {
-  if (e.key === "Enter" && !e.shiftKey) {
+  if (e.key === "Enter" && !e.isComposing && (!e.shiftKey || document.body.classList.contains("landing"))) {
     e.preventDefault();
     sendMessage();
   }
@@ -1197,16 +1305,10 @@ userInputElem.addEventListener("keydown", (e) => {
 
 // New chat and the BioBot header open the landing page; the chat itself is created once a device is validated.
 newChatBtn.addEventListener("click", () => createNewChat({persist:false}));
-document.querySelector(".app-banner .brand")?.addEventListener("click", event => { event.preventDefault(); createNewChat({persist:false}); });
 document.getElementById("trash-btn")?.addEventListener("click", async () => {
   setTrashView(!showingTrash);
   await refreshChatList();
   selectChatListItem(currentChatId);
-});
-
-document.getElementById("logout-btn").addEventListener("click", () => {
-  try { sessionStorage.removeItem("biobot-questionnaire-answers"); } catch (_) {}
-  window.location.href = "/logout";
 });
 
 // --- Reject Modal ---
@@ -1278,91 +1380,18 @@ function showRejectModal(code, rejectBtn) {
 
 // --- Init ---
 (async function init() {
+  const navigation = new URLSearchParams(window.location.search);
   const chats = await refreshChatList();
+  if (navigation.get('landing') === '1') {
+    await createNewChat({persist:false});
+    window.history.replaceState(window.history.state, '', '/');
+    if (navigation.get('device')) await window.workspace?.chooseDevice(navigation.get('device'));
+    return;
+  }
   const lastChatId = localStorage.getItem("lastChatId");
   if (await window.workspace?.restoreProtocol()) { /* Reopen the fixed library snapshot. */ }
   else if (lastChatId && chats.some(chat=>chat.chat_id === lastChatId)) await loadChatHistory(lastChatId);
   else await createNewChat({persist:false});
 
-  // --- Settings Modal ---
-  const settingsBtn = document.getElementById("settings-btn");
-  const modal = document.getElementById("settings-modal");
 
-  const firstNameInput = document.getElementById("profile-first-name");
-  const lastNameInput = document.getElementById("profile-last-name");
-  const emailInput = document.getElementById("profile-email");
-  const apiKeyInput = document.getElementById("api_key");
-  const countryInput = document.getElementById("profile-country");
-  const editBtn = document.getElementById("edit-profile");
-  const saveBtn = document.getElementById("save-profile");
-  const closeBtn = document.getElementById("close-profile");
-  const notificationModal = document.getElementById("notification-modal");
-  const notificationText = document.getElementById("notification-text");
-  const notificationOkBtn = document.getElementById("notification-ok-btn");
-
-  function showNotification(message) {
-    notificationText.textContent = message;
-    notificationModal.classList.remove("hidden");
-  }
-
-  notificationOkBtn.addEventListener("click", () => {
-    notificationModal.classList.add("hidden");
-  });
-
-  settingsBtn.addEventListener("click", async () => {
-    modal.classList.remove("hidden");
-
-    try {
-      const res = await fetch("/user/profile");
-      if (!res.ok) throw new Error("Error loading profile");
-
-      const data = await res.json();
-      firstNameInput.value = data.first_name;
-      lastNameInput.value = data.last_name;
-      emailInput.value = data.email;
-      apiKeyInput.value = data.api_key || "";
-      countryInput.value = data.country;
-
-      [firstNameInput, lastNameInput, emailInput, countryInput, apiKeyInput].forEach(i => i.disabled = true);
-      saveBtn.classList.add("hidden");
-      editBtn.classList.remove("hidden");
-    } catch (err) {
-      alert(err.message);
-    }
-  });
-
-  editBtn.addEventListener("click", () => {
-    [firstNameInput, lastNameInput, emailInput, countryInput, apiKeyInput].forEach(i => i.disabled = false);
-    editBtn.classList.add("hidden");
-    saveBtn.classList.remove("hidden");
-  });
-
-  saveBtn.addEventListener("click", async () => {
-    const payload = {
-      first_name: firstNameInput.value,
-      last_name: lastNameInput.value,
-      email: emailInput.value,
-      country: countryInput.value,
-      api_key: apiKeyInput.value || ""
-    };
-    localStorage.setItem("userApiKey", payload.api_key);
-
-    try {
-      const res = await fetch("/user/profile", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload)
-      });
-
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Update failed");
-
-      showNotification("Your profile has been updated!");
-      modal.classList.add("hidden");
-    } catch (err) {
-      alert(err.message);
-    }
-  });
-
-  closeBtn.addEventListener("click", () => modal.classList.add("hidden"));
 })();

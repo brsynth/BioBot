@@ -10,8 +10,12 @@
   const actions = document.getElementById("protocol-actions");
   const exportMenu = document.getElementById("protocol-export");
   const notice = document.getElementById("protocol-notice");
+  const exportWarning = new window.ExportWarning();
   const chats = new Map();
+  const chatDecks = new Map(), deckSaveTimers = new Map(), deckSaveQueues = new Map(), savedDeckVersions = new Map();
+  let restoringDeck = false;
   let selectedDevice = "", protocolName = "", sourceProtocol = null, creating = null, deviceRequest = null, pageVersion = 0;
+  let landingSelection = null, landingChecking = false;
   let noticeTimer, libraryProtocol = null, exportRunning = false, exportReady = false, exportCurrent = false;
   // Errors and warnings belong to their chat: kept per chat until closed, shown again on return.
   let noticeChat = null;
@@ -122,29 +126,95 @@
     document.getElementById("deck-heading").textContent = "Your deck";
     for (const row of protocolList.children) row.classList.remove("selected");
   }
+  document.getElementById("inspector-toggle")?.addEventListener("click", () => {
+    const inspector = document.getElementById("deck-inspector");
+    window.setInspectorVisible?.(inspector.hidden);
+  });
+  function renderLandingQuestion() {
+    document.getElementById("landing-question").textContent = "Which programmable device would you like to use?";
+    userInputElem.setAttribute("aria-label", "Device manufacturer, model or description");
+  }
+  async function selectLandingDevice(name, trusted = false, prompt = name) {
+    landingSelection?.controller.abort();
+    const selection = landingSelection = {name, controller:new AbortController()};
+    landingChecking = true;
+    sendBtn.disabled = true;
+    let timedOut = false;
+    const timeout = setTimeout(() => {timedOut = true; selection.controller.abort();}, 90000);
+    const status = document.getElementById("device-choice-status");
+    status.classList.remove("is-error"); status.textContent = "Checking device…";
+    showModelChoices([]); if(window.landingEquipment?.beginCheck)window.landingEquipment.beginCheck();
+    else window.landingEquipment?.dismissSearch();
+    selection.preparation = (async () => {
+      try {
+        const ready = await resolveDevice("/devices/validate", {...post({device:name, prompt}), signal:selection.controller.signal}, async (message, result) => {
+          if (landingSelection !== selection) return;
+          selection.chatId = result.chat_id || selection.chatId;
+          selection.name = result.name || selection.name;
+          status.textContent = `Preparing ${selection.name} for your BioBot workspace…`;
+          if (result.chat_id) await refreshChatList();
+        });
+        if (landingSelection !== selection) return null;
+        if (ready.incomplete) {
+          if (document.body.classList.contains("landing")) {
+            landingSelection = null; renderLandingQuestion();
+            status.textContent = "Choose an exact physical model below.";
+            showModelChoices(ready.options || ready.choices);
+          }
+          return null;
+        }
+        selection.name = ready.name; selection.ready = ready;
+        clearTimeout(timeout);
+        currentChatId = ready.chat_id || selection.chatId || null;
+        selectedDevice = ready.name;
+        enterChat();
+        const opened = await chooseDevice(ready.name, null, trusted);
+        return landingSelection === selection && opened ? ready : null;
+      } catch (error) {
+        if (landingSelection === selection && (timedOut || error.name !== "AbortError")) {
+          status.classList.add("is-error");
+          status.textContent = timedOut && selection.chatId
+            ? "Device preparation continues in the background. Open History to follow it, or select the device again to retry."
+            : timedOut ? "Checking the device took too long. Please select it again to retry." : error.message;
+        }
+        return null;
+      } finally {
+        clearTimeout(timeout);
+        if (landingSelection === selection || !landingSelection) {landingChecking = false; syncActions();}
+      }
+    })();
+    return selection.preparation;
+  }
   function enterChat() {
-    leaveProtocol(); document.body.classList.remove("landing"); userInputElem.placeholder = "";
+    leaveProtocol(); document.body.classList.remove("landing"); userInputElem.placeholder = "Describe your protocol or ask about this deck"; userInputElem.setAttribute("aria-label", "Message BioBot"); userInputElem.wrap = "off";
     window.ensureDeckWorkspace?.();
   }
   function landing() {
     leaveProtocol();
     window.floatingChat?.detach();
+    window.setInspectorVisible?.(false);
+    restoringDeck = false;
     pageVersion++; creating = null;
     deviceRequest?.abort(); deviceRequest = null;
     selectedDevice = ""; protocolName = ""; sourceProtocol = null;
+    landingSelection?.controller.abort(); landingSelection = null; landingChecking = false;
     document.body.classList.add("landing");
+    renderLandingQuestion();
     deviceSelect.value = "";
     userInputElem.value = ""; userInputElem.style.height = "auto";
-    userInputElem.placeholder = "Enter a device name…";
+    userInputElem.placeholder = "Enter a manufacturer and model"; userInputElem.setAttribute("aria-label", "Device manufacturer, model or description"); userInputElem.wrap = "off";
     showNotice("");
     document.getElementById("device-choice-status").textContent = ""; deviceSelect.disabled = false;
     sendBtn.disabled = false;
     syncActions();
   }
   async function ensureChat() {
-    if (currentChatId) return currentChatId;
+    if (currentChatId) {
+      localStorage.setItem("lastChatId", currentChatId);
+      return currentChatId;
+    }
     const version = pageVersion;
-    if (!creating) creating = json("/chat", post({ protocol_id: sourceProtocol, device: selectedDevice })).then(async data => {
+    if (!creating) creating = json("/chat", post({ protocol_id: sourceProtocol, device: selectedDevice, prepare_device: !!landingSelection?.ready })).then(async data => {
       if (version !== pageVersion) throw new DOMException("Chat changed", "AbortError");
       currentChatId = data.chat_id;
       localStorage.setItem("lastChatId", currentChatId);
@@ -155,52 +225,76 @@
     }).finally(() => {if (version === pageVersion) creating = null;});
     return creating;
   }
+  async function refreshCatalogStatus() {
+    const status = document.getElementById("device-catalog-status");
+    if (!status) return;
+    try {
+      const catalog = await json("/devices/catalog");
+      const counts = catalog.counts || {}, ready = counts.ready || 0;
+      const pending = (counts.queued || 0) + (counts.building || 0);
+      status.textContent = pending || ["discovering", "building"].includes(catalog.status)
+        ? `Building local device database · ${ready} ready${pending ? ` · ${pending} being prepared` : ""}. You can request a device now.`
+        : catalog.status === "complete" ? `Local device database · ${ready} ready${counts.discovered ? ` · ${counts.discovered} identified, awaiting documentation` : ''}. Other devices are discovered on request.`
+        : catalog.status === "failed" ? `Device database build interrupted · ${ready} ready. You can still request a device.`
+        : "The local device database will start building when an API key is available.";
+      if (catalog.status !== "complete" || pending) setTimeout(refreshCatalogStatus, 3000);
+    } catch (_) { /* Catalog progress must not prevent opening a device. */ }
+  }
   async function refreshDevices() {
     const devices = await json("/devices");
-    deviceSelect.replaceChildren(new Option("Your previous devices", ""));
+    deviceSelect.replaceChildren(new Option("Selected device", ""));
     for (const device of devices) deviceSelect.appendChild(new Option(device, device));
     if (selectedDevice && !devices.includes(selectedDevice)) deviceSelect.appendChild(new Option(selectedDevice, selectedDevice));
     deviceSelect.value = selectedDevice;
-    // Previous devices as bubbles, spread above and below the text box.
-    const above = document.getElementById("device-bubbles-above"), below = document.getElementById("device-bubbles-below");
-    above?.replaceChildren(); below?.replaceChildren();
-    devices.forEach((device, i) => (i % 2 ? below : above)?.appendChild(deviceBubble(device, true)));
+
   }
-  // Bubbles hold devices already known to be valid (used before, or proposed by the model search): they open at once.
+  // Validating a model opens its visual workspace before the first protocol request.
   function deviceBubble(device, trusted = true) {
     const bubble = document.createElement("button");
     bubble.type = "button"; bubble.className = "device-bubble"; bubble.textContent = device;
-    bubble.addEventListener("click", () => chooseDevice(device, null, trusted));
+    bubble.addEventListener("click", () => document.body.classList.contains("landing") ? selectLandingDevice(device, trusted) : chooseDevice(device, null, trusted));
     return bubble;
   }
   function showModelChoices(options) {
-    const box = document.getElementById("device-model-choices");
-    box?.replaceChildren(...(options || []).map(option => deviceBubble(option, true)));
+    const models = (options || []).flatMap(option => ["series", "family"].includes(option.kind) ? option.members : [option]);
+    const names = [...new Set(models.map(option => typeof option === "string" ? option : option.name))];
+    document.getElementById("device-model-choices")?.replaceChildren(...names.map(name => deviceBubble(name, true)));
   }
+  function chooseSeries(series) {
+    window.landingEquipment?.beginCheck();
+    document.getElementById("device-choice-status").textContent = `${series.name}. Choose an exact model below; only the selected model will be registered.`;
+    showModelChoices(series.members);
+  }
+  async function resolveDevice(url, options, onProgress) {
+    let result = await json(url, options);
+    if (result.incomplete || !result.catalog_job) return result;
+    const job = result.catalog_job;
+    while (result.status !== "ready") {
+      if (result.incomplete) return result;
+      if (result.status === "failed") throw Error(result.error || "Could not prepare this device. Please retry.");
+      await onProgress(result.message || "This device is being added to the local database…", result);
+      await new Promise((resolve, reject) => {
+        if (options.signal.aborted) return reject(new DOMException("Aborted", "AbortError"));
+        const abort = () => {clearTimeout(timer); reject(new DOMException("Aborted", "AbortError"));};
+        const timer = setTimeout(() => {options.signal.removeEventListener("abort", abort); resolve();}, 1000);
+        options.signal.addEventListener("abort", abort, {once:true});
+      });
+      result = await json(`/devices/discovery/${encodeURIComponent(job)}`, {signal:options.signal});
+    }
+    return url.endsWith("/device") || url === "/devices/validate" ? json(url, options) : result;
+  }
+
   async function chooseDevice(device, templateId = null, trusted = false) {
+    if (document.body.classList.contains("landing")) return selectLandingDevice(device, trusted);
     if (isTyping && !templateId) return;
     deviceRequest?.abort();
     const controller = new AbortController();
     let timedOut = false, progress = null, enteredDeck = false;
-    const fromLanding = document.body.classList.contains("landing");
     const status = document.getElementById("device-choice-status");
     const timeout = setTimeout(() => {timedOut = true; controller.abort();}, 90000);
     deviceRequest = controller;
     sendBtn.disabled = true; deviceSelect.disabled = true;
-    if (fromLanding) {status.classList.remove("is-error"); status.textContent = "Checking device…"; userInputElem.value = device;}
     try {
-      if (fromLanding) showModelChoices([]);
-      if (fromLanding && !trusted) {
-        const validated = await json("/devices/validate", {...post({device}), signal:controller.signal});
-        if (deviceRequest !== controller) return;
-        if (validated.incomplete) {
-          status.textContent = validated.options?.length ? `${validated.message} Choose one below, or type it.` : validated.message;
-          showModelChoices(validated.options);
-          return;
-        }
-        if (userInputElem.value.trim() !== device.trim()) {status.textContent = "The device name changed. Submit it to check."; return;}
-        device = validated.name;
-      }
       selectedDevice = device;
       enterChat(); enteredDeck = true; status.textContent = "";
       userInputElem.value = ""; userInputElem.style.height = "auto";
@@ -211,17 +305,30 @@
       chatHistoryElem.appendChild(progress);
       const chatId = await ensureChat();
       if (deviceRequest !== controller) return;
-      const state = await json(`/chat/${chatId}/device`, {...post({device, template_id:templateId}), signal:controller.signal});
+      const state = await resolveDevice(`/chat/${chatId}/device`, {...post({device, template_id:templateId}), signal:controller.signal}, message => {
+        if (deviceRequest === controller) progress.replaceChildren(analyzingIcon(), document.createTextNode(message));
+      });
       if (currentChatId !== chatId || deviceRequest !== controller) return;
+      if (state.incomplete) {
+        landing();
+        currentChatId = null;
+        localStorage.removeItem?.("lastChatId");
+        userInputElem.value = device;
+        status.textContent = "Choose an exact physical model below.";
+        showModelChoices(state.options);
+        return;
+      }
       selectedDevice = state.platform;
       window.showDeviceDeck(state);
-      if (!chatHistoryElem.querySelector(".chat-message")) say(`Your ${selectedDevice} workspace is ready. What would you like to prepare?`);
+      if (!chatHistoryElem.querySelector(".chat-message")) say(`Your ${selectedDevice} workspace is ready in BioBot. Configure the visual deck or describe your protocol here. I’ll use your current deck layout in each request.`);
       await Promise.all([refreshDevices(), refreshChatList()]);
       selectChatListItem(chatId);
       userInputElem.focus();
+      return state;
     } catch (error) {
       if (deviceRequest === controller && (timedOut || error.name !== "AbortError")) {
-        const message = timedOut ? "The device request timed out. Please try again." : error.message;
+        const message = timedOut
+          ? "Device preparation continues in the background. Open this chat from History to follow it." : error.message;
         if (!enteredDeck) {status.classList.add("is-error"); status.textContent = message; userInputElem.focus();}
         else {window.showDeckLoadError?.(message, () => chooseDevice(device, templateId)); say(message);}
       }
@@ -248,23 +355,27 @@
     } catch (error) { console.warn("Device preview:", error.message); }
   }
   function syncActions() {
+    const restoreDefault = document.getElementById("deck-restore-default-btn");
+    if (restoreDefault) restoreDefault.disabled = !selectedDevice || !!libraryProtocol || isTyping || !!deviceRequest || restoringDeck;
     syncNameActions();
     const protocol = window.getWorkspaceProtocol?.();
-    const disabled = !protocol?.code || protocol.pending || isTyping;
+    const disabled = !protocol?.code || protocol.pending || protocol.invalid || isTyping;
     copyButton.disabled = disabled; saveButton.disabled = disabled || !!libraryProtocol;
     for (const button of exportMenu.querySelectorAll("button")) button.disabled = disabled;
     // The code must match the deck: unapplied edits make it stale (Generate enabled, its icons greyed); undoing them restores both.
     downloadButton.disabled = !protocol?.code || isTyping || exportRunning || protocol.invalid
       || (protocol.pending && !protocol.edited) || (exportReady && !protocol.edited);
     const stale = !exportCurrent || !!protocol?.edited || !protocol?.code || !!deviceRequest;  // nothing usable while a device opens
-    for (const id of ["export-copy", "export-save"]) { const icon = document.getElementById(id); if (icon) icon.disabled = stale; }
+    const copyCode = document.getElementById("export-copy"), saveProtocol = document.getElementById("export-save");
+    if (copyCode) copyCode.disabled = stale;
+    if (saveProtocol) saveProtocol.disabled = disabled || !!libraryProtocol || !!deviceRequest;
     document.getElementById("export-download")?.classList.toggle("is-disabled", stale);
     saveButton.hidden = !!libraryProtocol;
     for (const id of ["protocol-view-download", "protocol-view-copy"]) {
       const icon = document.getElementById(id);
       if (icon) icon.hidden = !libraryProtocol;
     }
-    sendBtn.disabled = isTyping || !!libraryProtocol || !!deviceRequest || !!(protocol?.code && protocol.pending);
+    sendBtn.disabled = isTyping || !!libraryProtocol || !!deviceRequest || restoringDeck || !!(protocol?.code && protocol.pending);
   }
   function deckChanged(state) {
     foldParameters?.(!!foldedChats()[currentChatId], false);
@@ -273,7 +384,10 @@
       clearTimeout(noticeTimer); notice.textContent = ""; noticeChat = currentChatId;
       if (kept) showNotice(kept, true);
     }
-    if (window.getWorkspaceProtocol?.()?.code !== exportChecked) pollExport(false, false);
+    if (window.getWorkspaceProtocol?.()?.code !== exportChecked || currentChatId !== exportCheckedChat) {
+      exportWarning.set(null,currentChatId);
+      pollExport(false, false);
+    }
     if (state && !libraryProtocol) window.floatingChat?.attach();
     if (state?.platform) {
       selectedDevice = state.platform;
@@ -432,24 +546,112 @@
       await window.parseDeckFromCode(protocol.code);
     } catch (error) {if (error.name !== "AbortError") showNotice(error.message);}
   });
+  function deckRecoveryKey(chatId) {
+    const user = document.body.dataset.userId;
+    return user ? `biobot-pending-deck:${user}:${chatId}` : null;
+  }
+  function pendingDeck(chatId) {
+    try {
+      const key = deckRecoveryKey(chatId);
+      return key ? JSON.parse(sessionStorage.getItem(key) || "null") : null;
+    } catch (_) {return null;}
+  }
+  function keepPendingDeck(chatId, snapshot) {
+    try {
+      const key = deckRecoveryKey(chatId);
+      if (key) sessionStorage.setItem(key, JSON.stringify(snapshot));
+    } catch (_) { /* Server saving remains available when browser storage is full or disabled. */ }
+  }
+  function clearPendingDeck(chatId, savedBody) {
+    try {
+      const key = deckRecoveryKey(chatId);
+      if (key && (!savedBody || sessionStorage.getItem(key) === savedBody)) sessionStorage.removeItem(key);
+    } catch (_) {}
+  }
+  function saveDeck(chatId) {
+    clearTimeout(deckSaveTimers.get(chatId)); deckSaveTimers.delete(chatId);
+    const snapshot = chatDecks.get(chatId);
+    if (!snapshot) return Promise.resolve(false);
+    const body = JSON.stringify(snapshot);
+    const queue = (deckSaveQueues.get(chatId) || Promise.resolve()).then(async () => {
+      if (savedDeckVersions.get(chatId) === body) {clearPendingDeck(chatId, body); return true;}
+      await json(`/chat/${chatId}/workspace`, {method:"PUT", headers:{"Content-Type":"application/json"}, body, keepalive:body.length < 60000});
+      savedDeckVersions.set(chatId, body);
+      clearPendingDeck(chatId, body);
+      return true;
+    }).catch(error => {
+      if (currentChatId === chatId) showNotice(`Your deck could not be saved: ${error.message}`, true);
+      return false;
+    });
+    deckSaveQueues.set(chatId, queue);
+    return queue;
+  }
+  function rememberDeck(chatId = currentChatId, immediate = true) {
+    if (!chatId || libraryProtocol || restoringDeck) return;
+    const snapshot = window.snapshotDeckWorkspace?.();
+    if (!snapshot) return;
+    const links = chatHistoryElem.querySelectorAll?.(".protocol-deck-link") || [];
+    snapshot.sourceCode = links.length ? links[links.length - 1]._protocolCode : snapshot.code;
+    chatDecks.set(chatId, snapshot);
+    keepPendingDeck(chatId, snapshot);
+    clearTimeout(deckSaveTimers.get(chatId));
+    if (immediate) return saveDeck(chatId);
+    deckSaveTimers.set(chatId, setTimeout(() => saveDeck(chatId), 300));
+  }
+  window.addEventListener?.("pagehide", () => {rememberDeck(); for (const id of deckSaveTimers.keys()) saveDeck(id);});
+  document.getElementById("deck-restore-default-btn")?.addEventListener("click", async () => {
+    if (!selectedDevice || isTyping || libraryProtocol || restoringDeck || deviceRequest) return;
+    const state = await chooseDevice(selectedDevice);  // No template id means the shared device default.
+    if (!state) return;
+    if (await rememberDeck()) showNotice("Shared default deck restored in this chat.");
+  });
   function switchChat() {
     leaveProtocol();
     window.floatingChat?.detach();
+    window.setInspectorVisible?.(false);
+    restoringDeck = false;
     pageVersion++; creating = null; deviceRequest?.abort(); deviceRequest = null;
     protocolName = ""; sourceProtocol = null; selectedDevice = "";
   }
-  function restoreChat(chatId, device) {
-    pageVersion++;
+  async function restoreChat(chatId, device) {
+    const version = ++pageVersion;
     deviceRequest?.abort(); deviceRequest = null;
     selectedDevice = device || chats.get(chatId)?.device || "";
     deviceSelect.value = selectedDevice;
-    const links = chatHistoryElem.querySelectorAll(".protocol-deck-link");
-    if (links.length) {const link = links[links.length - 1]; window.parseDeckFromCode(link._protocolCode, link);}
-    else if (selectedDevice) {
-      if (isTyping) chooseDetectedDevice(selectedDevice);
-      else chooseDevice(selectedDevice);
+    restoringDeck = true; syncActions();
+    try {
+      if (!chatDecks.has(chatId)) {
+        const recovery = pendingDeck(chatId);
+        let saved;
+        try { saved = await json(`/chat/${chatId}/workspace`); }
+        catch (error) {if (!recovery) throw error;}
+        if (version !== pageVersion || currentChatId !== chatId) return;
+        if (recovery?.layout) saved = recovery;
+        if (saved) {
+          chatDecks.set(chatId, saved);
+          if (!recovery) savedDeckVersions.set(chatId, JSON.stringify(saved));
+        }
+      }
+      if (version !== pageVersion || currentChatId !== chatId) return;
+      const links = chatHistoryElem.querySelectorAll(".protocol-deck-link");
+      const link = links.length ? links[links.length - 1] : null;
+      const saved = chatDecks.get(chatId);
+      const baseline = saved && ("sourceCode" in saved ? saved.sourceCode : saved.code);
+      restoringDeck = false;
+      // A newer reply supersedes the saved workspace; otherwise keep all private edits.
+      if (saved && (!link || link._protocolCode === baseline)) window.restoreDeckWorkspace(saved, link);
+      else if (link) await window.parseDeckFromCode(link._protocolCode, link);
+      else if (selectedDevice) {
+        if (isTyping) await chooseDetectedDevice(selectedDevice);
+        else await chooseDevice(selectedDevice);
+      }
+    } catch (error) {
+      if (version === pageVersion) showNotice(`Your saved deck could not be loaded: ${error.message}`, true);
+    } finally {
+      if (version === pageVersion) {restoringDeck = false; syncActions();}
     }
   }
+
   deviceSelect.addEventListener("change", () => {
     if (deviceSelect.value) chooseDevice(deviceSelect.value);
   });
@@ -457,14 +659,13 @@
   document.getElementById("protocol-view-copy")?.addEventListener("click", () => copyButton.click());
   document.getElementById("protocol-view-download")?.addEventListener("click", () => {
     const code = window.getWorkspaceProtocol?.()?.code;
-    if (!code) return;
+    if (!code || !libraryProtocol?.id) return;
     const format = FORMAT_CONFIG[detectFormat(code)] || FORMAT_CONFIG.text;
     const link = document.createElement("a");
     const name = (libraryProtocol?.name || protocolName || "protocol").replace(/[\\/:*?"<>|]/g, "_");
-    link.href = URL.createObjectURL(new Blob([code], {type: format.mime}));
     link.download = name.endsWith(format.ext) ? name : name + format.ext;
+    link.href = `/protocols/${libraryProtocol.id}/download?filename=${encodeURIComponent(link.download)}`;
     document.body.appendChild(link); link.click(); link.remove();
-    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
   });
   copyButton.addEventListener("click", async () => {
     try {await navigator.clipboard.writeText(window.getWorkspaceProtocol().code); showNotice("Protocol copied.");}
@@ -482,6 +683,8 @@
   }
   function foldParameters(folded, remember = true) {
     parametersPane?.classList.toggle("collapsed", folded);
+    const fields = document.getElementById("protocol-parameter-fields");
+    if (fields) fields.hidden = folded;
     parametersToggle?.setAttribute("aria-expanded", String(!folded));
     if (!remember) return;
     const chats = foldedChats();
@@ -522,35 +725,6 @@
     }
   }
   refreshAdminRequests();
-  const adminModal = document.getElementById("admin-modal");
-  // Device decks: regenerate a layout from the documentation (previous chats then show the new deck).
-  async function refreshAdminDevices() {
-    const box = document.getElementById("admin-devices");
-    if (!box) return;
-    let devices;
-    try { devices = await json("/admin/devices"); } catch (error) { box.textContent = error.message; return; }
-    box.replaceChildren();
-    for (const device of devices) {
-      const row = document.createElement("div"); row.className = "admin-request";
-      const name = document.createElement("span");
-      name.textContent = `${device.device_name}${device.sourced ? "" : " · no sources"}`;
-      const button = document.createElement("button"); button.type = "button"; button.className = "btn"; button.textContent = "Regenerate";
-      button.addEventListener("click", async () => {
-        button.disabled = true; button.textContent = "Regenerating…";
-        try {
-          await json(`/admin/devices/${encodeURIComponent(device.device_id)}/regenerate`, post({}));
-          showNotice(`${device.device_name}: deck regenerated. Reopen a chat to see it.`);
-          refreshAdminDevices();
-        } catch (error) { showNotice(error.message); button.disabled = false; button.textContent = "Regenerate"; }
-      });
-      row.append(name, button); box.appendChild(row);
-    }
-    if (!devices.length) box.innerHTML = '<p class="admin-status">No device decks yet.</p>';
-  }
-  document.getElementById("admin-btn")?.addEventListener("click", () => { adminModal?.classList.remove("hidden"); refreshAdminRequests(); refreshAdminDevices(); });
-  for (const close of [document.getElementById("close-admin"), adminModal?.querySelector(".modal-backdrop")]) {
-    close?.addEventListener("click", () => adminModal.classList.add("hidden"));
-  }
   if (debugLogs) {
     try { debugLogs.checked = localStorage.getItem("biobot-debug-logs") === "1"; } catch (_) {}
     debugLogs.addEventListener("change", () => {
@@ -582,46 +756,65 @@
     if (exportStep) { exportStep.hidden = !exportRunning; exportStep.textContent = exportRunning ? job.step || "" : ""; }
     syncActions();
   }
-  let exportTimer = null, exportChecked = null;
+  let exportTimer = null, exportChecked = null, exportCheckedChat = null;
   async function pollExport(start, deliver) {
-    const protocol = window.getWorkspaceProtocol?.()?.code;
+    const workspace = window.getWorkspaceProtocol?.();
+    const protocol = workspace?.code;
+    const chatId = currentChatId;
     clearTimeout(exportTimer);
     exportChecked = protocol;
+    exportCheckedChat = chatId;
     showDownload(null);
     showExportProgress(null);
     revertTo = null;
     if (exportRevert) exportRevert.hidden = true;
-    if (!protocol) return;
+    if (!protocol || workspace.invalid) return;
     let job;
-    try { job = await json("/protocol/export", post({protocol, chat_id: currentChatId, start, debug: debugLogs?.checked === true})); }
-    catch (error) { if (deliver) showNotice(`Code generation failed: ${error.message}`, true); return; }
-    if (window.getWorkspaceProtocol?.()?.code !== protocol) return;  // the user moved on; checked again on return
+    try { job = await json("/protocol/export", post({protocol, chat_id: currentChatId, start, debug: debugLogs?.checked === true || localStorage.getItem("biobot-debug-logs") === "1"})); }
+    catch (error) {
+      if (currentChatId === chatId && deliver) exportWarning.set({title:'Code generation status unavailable',warning_key:'export-status-error',
+        warning:`Could not check code generation: ${error.message}\n\nGeneration may still be running. Reopen this chat to check its status.`},chatId);
+      return;
+    }
+    if (window.getWorkspaceProtocol?.()?.code !== protocol || currentChatId !== chatId) return;
     showExportProgress(job);
     if (start && job.state === "running") refreshExportingChats();
     if (job.state === "running") exportTimer = setTimeout(() => pollExport(false, true), 3000);
-    else if (job.state === "error" && deliver) showNotice(`Code generation failed: ${job.error}`, true);
-    else if (job.state === "done") { showDownload(job.code); if (deliver && job.warning) showNotice(job.warning, true); }
-    if (job.state !== "done" && job.previous) showDownload(job.previous.code, false);
+    else if (job.state === "done") {
+      showDownload(job.code, true, job.download_url,job.format);
+    }
+    if (job.state !== "done" && job.previous) {
+      showDownload(job.previous.code, false, job.previous.download_url,job.previous.format);
+    }
+    if (job.state === 'none' && deliver) {  // a server restart drops running jobs
+      exportWarning.set({title:'Code generation interrupted',warning_key:'export-interrupted',
+        warning:'Code generation stopped before finishing, probably because the server restarted. Your protocol and deck have been kept. Please try again.'},chatId);
+    } else if (job.state === 'error') {
+      const previous = job.previous ? '\n\nAn earlier file exists for a previous protocol. Use the back arrow to return to that protocol.' : '';
+      exportWarning.set({title:'Code generation failed',warning_key:'failed-export',
+        warning:`No device file was generated for the current protocol. Your protocol and deck have been kept.\n\n${job.error || 'The export could not be completed.'}${previous}`},chatId);
+    } else exportWarning.set(job.state === 'done' ? job : null,chatId);
     revertTo = job.state !== "done" ? job.previous?.protocol || null : null;
     if (exportRevert) exportRevert.hidden = !revertTo;
   }
   // A ready file is offered as a link next to the Share icon.
-  function showDownload(code, current = true) {
+  function showDownload(code, current = true, downloadUrl = null, formatHint = null) {
     exportCode = code;
     exportCurrent = !!code && current;
-    // Always shown; usable only once code matching the current protocol exists.
-    for (const icon of [exportCopy, exportSave]) if (icon) { icon.hidden = false; icon.disabled = !exportCurrent; }
+    // Saving keeps the workspace protocol; copying or downloading needs matching device code.
+    for (const icon of [exportCopy, exportSave]) if (icon) icon.hidden = false;
+    syncActions();
     exportLink?.classList.toggle("is-disabled", !exportCurrent);
     exportLink?.setAttribute("aria-disabled", String(!exportCurrent));
     if (!exportLink) return;
     if (String(exportLink.href || "").startsWith("blob:")) URL.revokeObjectURL(exportLink.href);
     exportLink.hidden = false;
     exportLink.removeAttribute("href");
-    if (!code) return;
-    const format = FORMAT_CONFIG[detectFormat(code)] || FORMAT_CONFIG.text;
+    if (!code || !downloadUrl) return;
+    const format = FORMAT_CONFIG[formatHint || detectFormat(code)] || FORMAT_CONFIG.text;
     const name = (protocolName || "protocol").replace(/[\\/:*?"<>|]/g, "_");
-    exportLink.href = URL.createObjectURL(new Blob([code], {type: format.mime}));
     exportLink.download = name.endsWith(format.ext) ? name : name + format.ext;
+    exportLink.href = `${downloadUrl}?filename=${encodeURIComponent(exportLink.download)}`;
   }
   downloadButton.addEventListener("click", async () => {
     // Unapplied deck or parameter edits are applied first, so the code matches what is shown.
@@ -680,13 +873,6 @@
     } catch (error) {document.getElementById("protocol-save-error").textContent = error.message;}
     finally {button.disabled = false;}
   });
-  const accountMenu = document.getElementById("account-menu");
-  document.addEventListener?.("click", event => {
-    if (accountMenu && (!accountMenu.contains(event.target) || event.target.closest("#settings-btn, #logout-btn, #admin-btn"))) accountMenu.open = false;
-  });
-  document.addEventListener?.("keydown", event => {
-    if (event.key === "Escape" && accountMenu) accountMenu.open = false;
-  });
   window.workspace = { async restoreProtocol() {
       let id;
       try {id = localStorage.getItem("lastProtocolId");} catch (_) {}
@@ -697,24 +883,49 @@
     }, needsDevice(chatId) {
       const chat = chats.get(chatId);
       return !!chat && !chat.device && chat.has_messages === false && !chat.run;
-    }, switchChat, refreshTrash, landing, enterChat, ensureChat, analyzingIcon, chooseDevice, deviceDetected,
+    }, requestSnapshot() {
+      const snapshot = window.snapshotDeckWorkspace?.();
+      if (!snapshot) return undefined;
+      const links = chatHistoryElem.querySelectorAll?.(".protocol-deck-link") || [];
+      snapshot.sourceCode = links.length ? links[links.length - 1]._protocolCode : snapshot.code;
+      return snapshot;
+    }, deckUpdated(chatId, snapshot) {
+      clearPendingDeck(chatId);
+      chatDecks.set(chatId, snapshot);
+      savedDeckVersions.set(chatId, JSON.stringify(snapshot));
+      if (currentChatId === chatId) {
+        const links = chatHistoryElem.querySelectorAll?.(".protocol-deck-link") || [];
+        window.restoreDeckWorkspace(snapshot, links.length ? links[links.length - 1] : null);
+      }
+    }, switchChat, rememberDeck, scheduleDeckSave: () => rememberDeck(currentChatId, false), refreshTrash, landing, enterChat, ensureChat, analyzingIcon, chooseDevice, selectLandingDevice, chooseSeries, deviceDetected,
+    clearDeviceChoices() {
+      if (deviceRequest) return;
+      document.getElementById("device-choice-status").textContent = "";
+      showModelChoices([]);
+    },
     deckChanged, syncActions, restoreChat, rememberChat: chat => {chats.set(chat.chat_id, chat); syncNameActions();},
     confirmLayout() { window.confirmDeviceLayout(); showNotice("Deck layout ready. It will be included in your next request."); },
     async startDevice(message) {
       if (!document.body.classList.contains("landing")) return false;
+      if (!message.trim()) return true;
       const device = message.trim() || deviceSelect.value;
-      if (!device) return false;
-      await chooseDevice(device);
-      return true;
+      if (!device) return true;
+      const saved = window.landingEquipment?.resolve(device);
+      const ready = await selectLandingDevice(saved?.name || device, !!saved, message);
+      // A combined device/protocol request can continue once its deck is loaded.
+      return !ready?.has_protocol_request;
     },
     generationLayout() {
       const state = window.getWorkspaceProtocol?.().layout;
       if (!state) return undefined;
-      const {platform, layout_type, grid, positions, instruments, plates, carriers} = state;
-      return {platform, layout_type, grid, positions, instruments, plates, carriers};
+      const {platform, layout_type, workspace, grid, positions, instruments, plates, carriers} = state;
+      return {platform, layout_type, workspace, grid, positions,
+        instruments:instruments?.filter(item => item.configurable !== false), plates, carriers};
     },
+    get choosingDevice() {return document.body.classList.contains("landing");},
     get readOnly() {return !!libraryProtocol;},
     get deviceContext() {return selectedDevice;},
-    get busy() {const protocol = window.getWorkspaceProtocol?.(); return !!libraryProtocol || !!deviceRequest || !!(protocol?.code && protocol.pending);} };
+    get busy() {const protocol = window.getWorkspaceProtocol?.(); return !!libraryProtocol || restoringDeck || landingChecking || !!deviceRequest || !!(protocol?.code && protocol.pending);} };
   Promise.all([refreshDevices(), refreshProtocols()]).catch(error => {showNotice(error.message);});
+  refreshCatalogStatus();
 })();

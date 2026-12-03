@@ -3,17 +3,84 @@ import os
 from pathlib import Path
 import sys
 import unittest
-from unittest.mock import patch
+from unittest.mock import patch, Mock
 import uuid
 
 
 @unittest.skipUnless(os.environ.get('BIOBOT_TEST_DB') == '1', 'requires isolated PostgreSQL integration environment')
 class ChatTrashTests(unittest.TestCase):
+    def test_stop_finishes_replay_while_ai_is_silent_and_old_task_cannot_overwrite_a_new_answer(self):
+        from threading import Event
+        from concurrent.futures import ThreadPoolExecutor
+        import time
+        entered,release,finished=Event(),Event(),Event()
+        signals=[]
+        with self.connection() as conn,conn.cursor() as cursor:
+            cursor.execute("UPDATE users SET api_key='test-placeholder' WHERE id=1")
+        def prepare(message,*args,**kwargs):
+            if message == 'First slow request':
+                signals.append(kwargs['stop_event'])
+                entered.set()
+                try:
+                    if not release.wait(5): raise RuntimeError('Test release timed out')
+                finally:
+                    finished.set()
+                return iter(['Late answer that must never appear'])
+            return iter(['New answer'])
+        requester=self.server.app.test_client()
+        with requester.session_transaction() as session:
+            session['user']=1;session['encryption_key']='test-key'
+        with patch.object(self.server,'decrypt_text',return_value='sk-test'), \
+             patch.object(self.server,'process_user_query',side_effect=prepare),ThreadPoolExecutor(max_workers=1) as pool:
+            initial=pool.submit(requester.post,'/chat/one/stream',json={'message':'First slow request'},buffered=True)
+            try:
+                self.assertTrue(entered.wait(2))
+                run=next(chat for chat in self.client.get('/chats').json if chat['chat_id']=='one')['run']
+                response=self.client.post('/chat/one/stop',json={'run_id':run['id']})
+                self.assertTrue(response.json['stopped'])
+                self.assertTrue(signals[0].is_set())
+                self.assertIn(b'Stopped by the user',initial.result(timeout=2).data)
+                self.assertFalse(finished.is_set())  # The provider has not returned yet.
+                self.assertEqual(self.client.get('/chat/one').json[-1]['content'],'Stopped by the user.')
+                newer=self.client.post('/chat/one/stream',json={'message':'Second request'},buffered=True)
+                self.assertIn(b'New answer',newer.data)
+                self.assertFalse(self.client.post('/chat/one/stop',json={'run_id':run['id']}).json['stopped'])
+            finally:
+                release.set()
+            self.assertTrue(finished.wait(2))
+            deadline=time.monotonic()+2
+            while run['id'] in self.server._chat_stops and time.monotonic()<deadline:
+                time.sleep(.01)
+            self.assertNotIn(run['id'],self.server._chat_stops)
+        answers=[message['content'] for message in self.client.get('/chat/one').json]
+        self.assertNotIn('Late answer that must never appear',answers)
+        self.assertEqual(answers.count('Stopped by the user.'),1)
+        self.assertEqual(answers[-1],'New answer')
+        current=next(chat for chat in self.client.get('/chats').json if chat['chat_id']=='one')['run']
+        self.assertNotEqual(current['id'],run['id'])
+        self.assertEqual(current['status'],'done')
+
+    def test_stop_is_owner_only_and_old_run_requests_do_not_cancel_the_current_run(self):
+        from threading import Event
+        run_id=str(uuid.uuid4());stop=Event()
+        with self.connection() as conn,conn.cursor() as cursor:
+            cursor.execute("INSERT INTO chat_runs(chat_id,id,user_id) VALUES('one',%s,1)",(run_id,))
+        self.server._chat_stops[run_id]=stop
+        self.addCleanup(self.server._chat_stops.pop,run_id,None)
+        self.assertFalse(self.client.post('/chat/one/stop',json={'run_id':str(uuid.uuid4())}).json['stopped'])
+        self.assertFalse(stop.is_set())
+        with self.client.session_transaction() as session: session['user']=2
+        self.assertEqual(self.client.post('/chat/one/stop',json={'run_id':run_id}).status_code,404)
+        self.assertFalse(stop.is_set())
+        with self.client.session_transaction() as session: session.clear()
+        self.assertEqual(self.client.post('/chat/one/stop').status_code,403)
+
     def setUp(self):
         sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'biobot'))
         import config
         import app as server
         import deck_library as library
+        import device_catalog
         self.library = library
         self.config, self.server = config, server
         self.connect = config.get_db_connection
@@ -23,13 +90,14 @@ class ChatTrashTests(unittest.TestCase):
             cursor.execute(f'CREATE SCHEMA "{self.schema}"')
         conn.close()
         self.addCleanup(self.drop_schema)
-        for module in (config, server, library):
+        for module in (config, server, library, device_catalog):
             patcher = patch.object(module, 'get_db_connection', side_effect=self.connection)
             patcher.start()
             self.addCleanup(patcher.stop)
         config.init_db()
         conn = self.connection()
         with conn, conn.cursor() as cursor:
+            cursor.execute("UPDATE device_catalog_build SET status='complete',discovery_done=TRUE WHERE id=1")
             cursor.execute("INSERT INTO users (id, first_name) VALUES (1, 'First'), (2, 'Second')")
             cursor.executemany('INSERT INTO chat_names (chat_id, user_id, name) VALUES (%s, %s, %s)', [
                 ('one', 1, server.encrypt_message('First chat')),
@@ -60,6 +128,42 @@ class ChatTrashTests(unittest.TestCase):
 
     def ids(self, path):
         return {item['chat_id'] for item in self.client.get(path).get_json()}
+
+    def test_restart_recovery_preserves_live_tasks_and_reports_only_interrupted_ones(self):
+        run_id = str(uuid.uuid4())
+        conn = self.connection()
+        with conn, conn.cursor() as cursor:
+            cursor.execute("INSERT INTO chat_history(user_id,chat_id,role,content) VALUES(1,'one','user',%s) RETURNING id",
+                           (self.server.encrypt_message('Generate a demo'),))
+            message_id = cursor.fetchone()[0]
+            cursor.execute("INSERT INTO chat_runs(chat_id,id,user_id,message_id) VALUES('one',%s,1,%s)", (run_id,message_id))
+        conn.close()
+        self.server.recover_interrupted_chat_runs(1)
+        def status():
+            conn=self.connection()
+            with conn,conn.cursor() as cursor:
+                cursor.execute("SELECT status FROM chat_runs WHERE chat_id='one'")
+                value=cursor.fetchone()[0]
+            conn.close();return value
+        self.assertEqual(status(),'running')
+        owner = self.connection()
+        try:
+            with owner,owner.cursor() as cursor:
+                cursor.execute('SELECT pg_advisory_lock(hashtextextended(%s,0))',('chat-run:'+run_id,))
+                cursor.execute("UPDATE chat_runs SET updated_at=NOW()-INTERVAL '1 hour' WHERE chat_id='one'")
+            self.server.recover_interrupted_chat_runs(1)
+            self.assertEqual(status(),'running')
+        finally:
+            owner.close()
+        self.server.recover_interrupted_chat_runs(2)
+        self.assertEqual(status(),'running')
+        self.server.recover_interrupted_chat_runs(1)
+        self.assertEqual(status(),'error')
+        messages=self.client.get('/chat/one').json
+        self.assertIn('server restart',messages[-1]['content'])
+        wire=self.client.get('/chat/one/stream',buffered=True).data
+        self.assertIn(b'__FAILED_CODE__:',wire)
+        self.assertIn(b'server restart',wire)
 
     def test_move_to_trash_preserves_messages_and_restore_returns_original_chat(self):
         page = self.client.get('/')
@@ -119,7 +223,41 @@ class ChatTrashTests(unittest.TestCase):
         self.assertNotIn('Late assistant response', [message['content'] for message in messages])
         self.assertEqual(len(messages), 3)
 
-    def test_generation_timeout_is_visible_and_saved_in_history(self):
+    def test_feasibility_explanation_preserves_text_format_in_stream_and_history(self):
+        conn = self.connection()
+        with conn, conn.cursor() as cursor:
+            cursor.execute("UPDATE users SET api_key = 'test-placeholder' WHERE id = 1")
+        conn.close()
+        for output_format in ('text', 'python'):
+            content = 'Specify compatible plates.' if output_format == 'text' else 'print("demo")'
+            def response(*args, **kwargs):
+                yield '__RAG_STATUS__:Checking feasibility...'
+                yield '__FORMAT__:' + output_format + '\n' + content
+            with patch.object(self.server, 'decrypt_text', return_value='sk-test'), patch.object(self.server, 'process_user_query', side_effect=response), patch.object(self.library, 'get_deck', return_value={}):
+                result = self.client.post('/chat/one/stream', json={'message': 'Make a demo'}, buffered=True)
+            self.assertIn(('__STATUS__:__FORMAT__:' + output_format + '\n').encode(), result.data)
+            self.assertIn(content.encode(), result.data)
+            messages = self.client.get('/chat/one').get_json()
+            expected = content if output_format == 'text' else 'Your protocol, deck and playback are ready.\n\n```python\n' + content + '\n```'
+            self.assertEqual(messages[-1]['content'], expected)
+
+    def test_feasibility_rejection_is_not_marked_as_a_completed_protocol(self):
+        conn = self.connection()
+        with conn, conn.cursor() as cursor:
+            cursor.execute("UPDATE users SET api_key='test-placeholder' WHERE id=1")
+        conn.close()
+        with patch.object(self.server,'decrypt_text',return_value='sk-test'), \
+             patch.object(self.server,'process_user_query',return_value=iter([
+                 '__FORMAT__:text\n__FAILED_CODE__:A documented constraint prevents this operation.'])), \
+             patch.object(self.library,'get_deck') as deck:
+            result = self.client.post('/chat/one/stream',json={'message':'Generate a protocol'},buffered=True)
+        self.assertIn(b'__FAILED_CODE__:',result.data)
+        deck.assert_not_called()
+        chat = next(chat for chat in self.client.get('/chats').json if chat['chat_id']=='one')
+        self.assertEqual(chat['run']['status'],'error')
+        self.assertEqual(self.client.get('/chat/one').json[-1]['content'],'A documented constraint prevents this operation.')
+
+    def test_persistent_timeout_retries_then_reports_service_failure(self):
         conn = self.connection()
         with conn, conn.cursor() as cursor:
             cursor.execute("UPDATE users SET api_key = 'test-placeholder' WHERE id = 1")
@@ -129,14 +267,71 @@ class ChatTrashTests(unittest.TestCase):
             yield '__RAG_STATUS__:Indexing documentation...'
             raise RuntimeError('Protocol preparation timed out. Please retry your request.')
 
-        with patch.object(self.server, 'decrypt_text', return_value='sk-test'), patch.object(self.server, 'process_user_query', side_effect=timeout):
+        with patch.object(self.server, 'decrypt_text', return_value='sk-test'), patch.object(self.server, 'process_user_query', side_effect=timeout) as prepare:
             result = self.client.post('/chat/one/stream', json={'message': 'Generate a protocol'}, buffered=True)
         self.assertIn(b'__FAILED_CODE__:', result.data)
-        self.assertIn(b'timed out', result.data)
+        self.assertIn(b'AI service did not respond', result.data)
+        self.assertEqual(prepare.call_count,3)
         messages = self.client.get('/chat/one').get_json()
         self.assertEqual(messages[-1]['role'], 'assistant')
-        self.assertIn('timed out', messages[-1]['content'])
+        self.assertIn('AI service did not respond', messages[-1]['content'])
         self.assertNotIn('```', messages[-1]['content'])
+
+    def test_retry_does_not_repeat_a_partial_answer_or_budget_rejection_and_remains_cancellable(self):
+        stop=Mock();stop.is_set.return_value=False;stop.wait.return_value=False
+        def partial():
+            yield 'Part of an answer'
+            raise TimeoutError('Request timed out')
+        operation=Mock(side_effect=partial)
+        reply=self.server._retry_preparation(operation,stop,streaming=True)
+        self.assertEqual(next(reply),'Part of an answer')
+        with self.assertRaises(TimeoutError):next(reply)
+        operation.assert_called_once();stop.wait.assert_not_called()
+        operation=Mock(side_effect=self.server.BudgetError('Daily allowance used'))
+        with self.assertRaises(self.server.BudgetError):list(self.server._retry_preparation(operation,stop))
+        operation.assert_called_once()
+        operation=Mock(side_effect=TimeoutError('Request timed out'));stop.wait.return_value=True
+        reply=self.server._retry_preparation(operation,stop)
+        self.assertTrue(next(reply).startswith('__RAG_STATUS__:'))
+        with self.assertRaisesRegex(RuntimeError,'Stopped by the user'):next(reply)
+        operation.assert_called_once()
+
+    def test_transient_generation_timeout_retries_without_an_error_answer(self):
+        with self.connection() as conn,conn.cursor() as cursor:
+            cursor.execute("UPDATE users SET api_key='test-placeholder' WHERE id=1")
+        attempts=0
+        def prepare(*args,**kwargs):
+            nonlocal attempts
+            attempts+=1
+            if attempts==1:
+                yield '__RAG_STATUS__:Preparing documentation'
+                raise TimeoutError('Request timed out')
+            yield '__FORMAT__:python\nprint("demo")'
+        with patch.object(self.server,'decrypt_text',return_value='sk-test'), \
+             patch.object(self.server,'process_user_query',side_effect=prepare), \
+             patch.object(self.library,'get_deck',return_value={'platform':'Device'}) as deck:
+            result=self.client.post('/chat/one/stream',json={'message':'Make a demo'},buffered=True)
+        self.assertEqual(attempts,2);deck.assert_called_once()
+        self.assertNotIn(b'__FAILED_CODE__:',result.data)
+        self.assertIn(b'reconnecting to the AI service',result.data)
+        self.assertIn(b'print("demo")',result.data)
+        answer=self.client.get('/chat/one').json[-1]['content']
+        self.assertIn('print("demo")',answer)
+        self.assertNotIn('reconnecting',answer)
+        self.assertNotIn('timed out',answer)
+        chat=next(chat for chat in self.client.get('/chats').json if chat['chat_id']=='one')
+        self.assertEqual(chat['run']['status'],'done')
+
+    def test_deck_timeout_retries_the_deck_without_regenerating_protocol(self):
+        with self.connection() as conn,conn.cursor() as cursor:
+            cursor.execute("UPDATE users SET api_key='test-placeholder' WHERE id=1")
+        with patch.object(self.server,'decrypt_text',return_value='sk-test'), \
+             patch.object(self.server,'process_user_query',return_value=iter(['__FORMAT__:python\nprint("demo")'])) as prepare, \
+             patch.object(self.library,'get_deck',side_effect=[TimeoutError('Request timed out'),{'platform':'Device'}]) as deck:
+            result=self.client.post('/chat/one/stream',json={'message':'Make a demo'},buffered=True)
+        prepare.assert_called_once();self.assertEqual(deck.call_count,2)
+        self.assertNotIn(b'__FAILED_CODE__:',result.data)
+        self.assertIn('print("demo")',self.client.get('/chat/one').json[-1]['content'])
 
     def test_refresh_reconnects_without_restarting_generation_or_losing_the_answer(self):
         from threading import Event
@@ -251,6 +446,77 @@ class ChatTrashTests(unittest.TestCase):
             self.assertEqual(self.library.get_hardware_catalog('Robot XYZ', api_key='test'), catalog)
             generate.assert_called_once()
 
+
+    def test_deck_preparation_failure_is_not_a_completed_task(self):
+        conn = self.connection()
+        with conn, conn.cursor() as cursor:
+            cursor.execute("UPDATE users SET api_key = 'test-placeholder' WHERE id = 1")
+        conn.close()
+        with patch.object(self.server, 'decrypt_text', return_value='sk-test'), \
+             patch.object(self.server, 'process_user_query', return_value=iter(['__FORMAT__:json\n{}'])), \
+             patch.object(self.library, 'get_deck', side_effect=RuntimeError('Deck preparation failed.')):
+            response=self.client.post('/chat/one/stream',json={'message':'Demo'},buffered=True)
+        self.assertIn(b'__FAILED_CODE__:',response.data)
+        chat=next(chat for chat in self.client.get('/chats').get_json() if chat['chat_id']=='one')
+        self.assertEqual(chat['run']['status'],'error')
+        saved=self.client.get('/chat/one').get_json()[-1]['content']
+        self.assertIn('Deck preparation failed',saved)
+        self.assertNotIn('playback are ready',saved)
+
+    def test_protocol_prompt_is_saved_while_its_device_prepares(self):
+        from threading import Event
+        release=Event()
+        conn=self.connection()
+        with conn,conn.cursor() as cursor:
+            cursor.execute("UPDATE users SET api_key='test-placeholder' WHERE id=1")
+            cursor.execute("INSERT INTO device_catalog_jobs(lookup_key,requested_name,status) VALUES ('new-device','Maker Model7','building')")
+            cursor.execute("UPDATE chat_names SET device_name='Maker Model7',device_job='new-device' WHERE chat_id='one'")
+        conn.close()
+        def ready(key):
+            if not release.wait(5):raise RuntimeError('Test release timed out')
+            return {'catalog_job':key,'status':'ready','name':'Maker Model7','device_id':'model7'}
+        with patch.object(self.server,'decrypt_text',return_value='sk-test'), \
+             patch('device_catalog.request_device',return_value={'catalog_job':'new-device','status':'building','message':'Preparing the selected device…'}), \
+             patch('device_catalog.job_status',side_effect=ready), \
+             patch.object(self.server,'process_user_query',return_value=iter(['Protocol answer'])) as generate:
+            try:
+                response=self.client.post('/chat/one/stream',json={'message':'Prepare a dilution'},buffered=False)
+                self.assertIn('Prepare a dilution',[item['content'] for item in self.client.get('/chat/one').get_json()])
+                generate.assert_not_called()
+            finally:
+                release.set()
+            self.assertIn('Protocol answer',response.get_data(as_text=True))
+            generate.assert_called_once()
+
+    def test_task_stays_running_until_deck_and_playback_are_ready(self):
+        from threading import Event
+        preparing, release = Event(), Event()
+        conn = self.connection()
+        with conn, conn.cursor() as cursor:
+            cursor.execute("UPDATE users SET api_key = 'test-placeholder' WHERE id = 1")
+        conn.close()
+        def prepare(*args, **kwargs):
+            preparing.set()
+            if not release.wait(5):
+                raise RuntimeError('Test release timed out')
+            return {'steps':[], '_parameters_pending':False, '_playback_pending':False}
+        with patch.object(self.server, 'decrypt_text', return_value='sk-test'), \
+             patch.object(self.server, 'process_user_query', return_value=iter(['__FORMAT__:python\nprint("demo")'])), \
+             patch.object(self.library, 'get_deck', side_effect=prepare) as deck:
+            try:
+                response=self.client.post('/chat/one/stream', json={'message':'Make a demo'}, buffered=False)
+                self.assertTrue(preparing.wait(3))
+                chat=next(chat for chat in self.client.get('/chats').get_json() if chat['chat_id']=='one')
+                self.assertEqual(chat['run']['status'],'running')
+                self.assertFalse(chat['run']['seen'])
+            finally:
+                release.set()
+            wire=response.get_data(as_text=True)
+            self.assertIn('Preparing deck and playback',wire)
+            self.assertIn('print("demo")',wire)
+            self.assertTrue(deck.call_args.kwargs['refresh_parameters'])
+        chat=next(chat for chat in self.client.get('/chats').get_json() if chat['chat_id']=='one')
+        self.assertEqual(chat['run']['status'],'done')
 
 if __name__ == '__main__':
     unittest.main()

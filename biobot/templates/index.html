@@ -14,40 +14,16 @@
   <link rel="stylesheet" href="/static/code_highlight_styles.css" />
   <link rel="stylesheet" href="/static/theme.css" />
   <link rel="stylesheet" href="/static/workspace.css" />
+  <link rel="stylesheet" href="{{ asset_url('landing_equipment.css') }}" />
+  <link rel="stylesheet" href="{{ asset_url('workbench.css') }}" />
+  <link rel="stylesheet" href="{{ asset_url('device_documentation.css') }}" />
+  <link rel="stylesheet" href="{{ asset_url('demo_video.css') }}" />
 </head>
-<body class="workspace-app landing" data-user-id="{{ user.id if user else '' }}" data-answer-session="{{ session.get('answer_session', '') }}">
+<body class="workspace-app clean-shell landing" data-user-id="{{ user.id if user else '' }}" data-answer-session="{{ session.get('answer_session', '') }}">
   <!-- Mobile sidebar overlay -->
   <div id="sidebar-overlay" class="sidebar-overlay"></div>
 
-  <header id="app-banner" class="app-banner">
-        <a class="brand" href="/" aria-label="BioBot home">{{ liquid_handler() }}<span>BioBot</span></a>
-        <span class="version-tag">v{{ version }}</span>
-
-        <details id="account-menu" class="account-menu">
-          <summary aria-label="User account" title="User account"><span class="count-badge" data-admin-count hidden></span><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="8" r="4"/><path d="M4 21v-2a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v2"/></svg></summary>
-          <div class="account-menu-content">
-        <button id="settings-btn" class="sidebar-action-btn settings-btn" aria-label="Settings" title="Settings">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-          Settings
-        </button>
-        <div class="appearance-control" role="group" aria-label="Appearance">
-          <div class="appearance-slider">
-            <span class="appearance-thumb" aria-hidden="true"></span>
-            <label title="Daylight"><input type="radio" name="appearance" value="daylight" aria-label="Daylight"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg></label>
-            <label title="Dark"><input type="radio" name="appearance" value="dark" aria-label="Dark"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.8 13A9 9 0 0 1 11 3.2 9 9 0 1 0 20.8 13z"/></svg></label>
-            <label title="Auto — follow system"><input type="radio" name="appearance" value="auto" aria-label="Auto"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M12 17v4m-4 0h8"/></svg></label>
-          </div>
-        </div>
-        {% if is_admin %}
-        <button id="admin-btn" type="button" class="sidebar-action-btn settings-btn" aria-label="Admin requests" title="Admin requests"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l8 3v6c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V6z"/><path d="m9 12 2 2 4-4"/></svg><span class="count-badge" data-admin-count hidden></span></button>
-        {% endif %}
-        <button id="logout-btn" class="sidebar-action-btn logout-btn" aria-label="Log out" title="Log out">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
-          Log out
-        </button>
-          </div>
-        </details>
-  </header>
+  {% include "_app_header.html" %}
 
   <div class="container">
     <section class="app-left" aria-label="BioBot conversations">
@@ -62,7 +38,8 @@
 
       <div class="library-sections">
         <details class="library-section chat-library" open>
-          <summary><span class="chat-list-label">Recent chats</span></summary>
+          <summary><span class="chat-list-label">Recent chats</span><span id="recent-chat-count" class="recent-chat-count"></span><button id="refresh-chats" type="button" class="refresh-chats-btn" aria-label="Refresh recent chats" title="Refresh recent chats">↻</button></summary>
+          <p id="chat-list-status" class="library-empty" role="status" hidden></p>
           <ul id="chat-list"></ul>
         </details>
         <details class="library-section protocol-library" open>
@@ -83,47 +60,34 @@
         <button id="chat-drag-handle" type="button" title="Drag to move · Arrow keys to reposition" aria-label="Move BioBot chat with arrow keys">{{ liquid_handler() }}<span>BioBot chat</span></button>
         <button id="chat-collapse-btn" type="button" aria-label="Collapse chat" aria-expanded="true" aria-controls="chat-history user-input"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="m6 9 6 6 6-6"/></svg></button>
       </div>
+      <div id="landing-stage">
       <div id="landing-intro">
         {{ liquid_handler('hero-logo') }}
-        <h1>Which device would you like to work with?</h1>
+        <h1 class="landing-wordmark">BioBot</h1>
+        <span class="landing-version" aria-label="Software version {{ version }}">v{{ version }}</span>
       </div>
       <div id="chat-history"></div>
 
       <div class="input-area">
-        <div id="device-bubbles-above" class="device-bubbles" aria-label="Your previous devices"></div>
-        <div class="input-wrapper">
-          <textarea id="user-input" aria-label="Message BioBot" placeholder="Enter a device name…" rows="1"></textarea>
+        <h2 id="landing-question">Which programmable device would you like to use?</h2>
+        <div class="input-wrapper" id="landing-composer">
+          <textarea id="user-input" aria-label="Device manufacturer, model or description" placeholder="Enter a manufacturer and model" rows="1" wrap="off"></textarea>
           <div class="composer-footer">
-          <select id="device-select" aria-label="Choose a previously used device"><option value="">Your previous devices</option></select>
+          <select id="device-select" aria-label="Selected device"><option value="">Selected device</option></select>
           <button id="stop-btn" type="button" aria-label="Stop" title="Stop" hidden><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg></button>
           <button id="send-btn" aria-label="Send message">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5m-6 6 6-6 6 6"/></svg>
           </button>
           </div>
+          <div id="landing-device-suggestions" role="group" aria-label="Saved device suggestions" hidden></div>
         </div>
-        <div id="device-bubbles-below" class="device-bubbles"></div>
+        <div id="landing-equipment-status" role="status" aria-live="polite"></div>
+        <p id="device-catalog-status" role="status" aria-live="polite"></p>
         <p id="device-choice-status" role="status" aria-live="polite"></p>
         <div id="device-model-choices" class="device-bubbles device-models" aria-label="Choose a model"></div>
         <p class="input-disclaimer">BioBot can make mistakes. Please review the answers before using them.</p>
+        <p class="landing-demo"><a id="demo-video-link" href="{{ url_for('static', filename='media/biobot-demo.mp4') }}" aria-haspopup="dialog" aria-controls="demo-video-dialog"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m10 8 6 4-6 4z" fill="currentColor" stroke="none"/></svg>Watch a short demo<span>69 sec</span></a></p>
       </div>
-      <div id="code-actions" class="code-actions">
-        <button id="protocol-download-btn" type="button" class="workspace-button primary" disabled>Generate code</button>
-        <div class="export-progress">
-          <span id="export-spinner" class="export-spinner" role="status" aria-label="Generating device code" hidden></span>
-          <span id="export-step" class="export-step" hidden></span>
-        </div>
-        <button id="export-revert" type="button" class="code-action-icon" aria-label="Go back to the protocol of the last generated code" title="Go back to the protocol of the last generated code" hidden><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg></button>
-        <a id="export-download" class="code-action-icon is-disabled" aria-disabled="true" aria-label="Download code" title="Download code"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 17v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></svg></a>
-        <button id="export-copy" type="button" class="code-action-icon" aria-label="Copy code" title="Copy code" disabled><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/></svg></button>
-        <button id="export-save" type="button" class="code-action-icon" aria-label="Save as protocol" title="Save as protocol" disabled><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 3h11l5 5v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M7 3v5h8V3M7 21v-7h10v7"/></svg></button>
-        <details id="protocol-export" class="export-menu">
-          <summary class="code-action-icon" aria-label="Export" title="Export the protocol to another language">
-            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 10H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8a2 2 0 0 0-2-2h-2"/><path d="M12 15V3M8 7l4-4 4 4"/></svg>
-          </summary>
-          <div class="protocol-actions-menu">
-            <button type="button" data-export-format="pythonlab" disabled>pythonLab</button>
-          </div>
-        </details>
       </div>
     </main>
 
@@ -132,54 +96,38 @@
 
     <!-- Deck visualizer panel -->
     <aside id="deck-panel" class="deck-panel hidden" aria-labelledby="deck-heading">
-      <div class="deck-panel-header">
-        <div id="deck-name" class="deck-name">
-          <h3 id="deck-heading">Your deck</h3>
-          <button id="deck-name-rename" type="button" class="rename-chat-btn" aria-label="Rename" title="Rename" disabled><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg></button>
-          <button id="deck-name-trash" type="button" class="delete-chat-btn" aria-label="Move to Trash" title="Move to Trash" disabled><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg></button>
-        </div>
-        <div class="deck-panel-actions">
-      <button id="protocol-view-download" type="button" class="code-action-icon" aria-label="Download protocol" title="Download protocol" hidden><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 17v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></svg></button>
-      <button id="protocol-view-copy" type="button" class="code-action-icon" aria-label="Copy protocol" title="Copy protocol" hidden><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/></svg></button>
-      <button id="protocol-edit-chat-btn" type="button" class="workspace-button primary" hidden>Edit in new chat</button>
-      <details class="layout-library-menu" hidden>
-        <summary>Device layout library</summary>
-        <section id="deck-library-panel" aria-label="Device layout library"></section>
-      </details>
-      <details id="protocol-actions" class="protocol-actions" hidden>
-        <summary aria-label="Share" title="Share: copy, export or save the protocol">
-          <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 10H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8a2 2 0 0 0-2-2h-2"/><path d="M12 15V3M8 7l4-4 4 4"/></svg>
-        </summary>
-        <div class="protocol-actions-menu">
-          <button id="protocol-copy-btn" type="button" disabled>Copy</button>
-          <button id="protocol-save-btn" type="button" disabled>Save as protocol</button>
-        </div>
-      </details>
-        </div>
+      {% include "_workspace_header.html" %}
+      <div class="deck-body">
+      <div class="deck-workspace">
+      <div id="deck-playback-step-host" aria-label="Current playback step"></div>
+      <div id="deck-svg-container" class="deck-svg-container">
+        <p class="deck-empty-message">Generate a protocol to see the deck layout</p>
+      </div>
+
+
+      </div>
+      <aside id="deck-inspector" class="deck-inspector" aria-label="Item inspector" hidden>
+        <div class="inspector-heading">Inspector</div>
+        <div id="inspector-empty" class="inspector-empty">Select a well or labware to inspect its contents and settings.</div>
+        <section id="well-details" class="well-details" aria-label="Selected item" hidden></section>
       <section id="protocol-parameters" class="protocol-parameters" aria-label="Protocol parameters" hidden>
         <button type="button" id="parameters-toggle" class="parameters-toggle" aria-expanded="true" aria-controls="protocol-parameter-fields">Parameters<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
         <div id="protocol-parameter-fields" class="protocol-parameter-fields"></div>
         <p id="protocol-parameters-error" role="alert"></p>
-        <div id="deck-apply-bar" class="deck-apply-bar">
-          <button type="button" class="apply-bar-discard" id="deck-discard-btn" disabled>Discard</button>
-          <button type="button" class="apply-bar-apply" id="deck-apply-btn" disabled>Apply</button>
-        </div>
+
       </section>
-      </div>
-      <div class="deck-workspace">
-      <div id="deck-svg-container" class="deck-svg-container">
-        <p class="deck-empty-message">Generate a protocol to see the deck layout</p>
-      </div>
-      <aside id="well-details" class="well-details" aria-label="Well contents" hidden></aside>
-      <div id="deck-history" class="deck-history" hidden>
-        <button type="button" id="deck-undo" class="code-action-icon" aria-label="Undo edit" title="Undo (⌘/Ctrl+Z)" disabled><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/></svg></button>
-        <button type="button" id="deck-redo" class="code-action-icon" aria-label="Redo edit" title="Redo (⇧⌘/Ctrl+Shift+Z)" disabled><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 14 5-5-5-5"/><path d="M20 9H10a6 6 0 0 0 0 12h3"/></svg></button>
-      </div>
+      </aside>
       </div>
       <div id="deck-info" class="deck-info"></div>
       <p id="protocol-notice" role="status"></p>
     </aside>
   </div>
+
+  <dialog id="demo-video-dialog" aria-labelledby="demo-video-title" aria-describedby="demo-video-description">
+    <div class="demo-video-header"><h2 id="demo-video-title">BioBot in action</h2><form method="dialog"><button type="submit" aria-label="Close demo">×</button></form></div>
+    <video id="demo-video" controls playsinline preload="none" poster="{{ url_for('static', filename='media/biobot-demo-poster.jpg') }}" aria-label="BioBot demo: device selection, protocol playback, saving and history">Your browser does not support embedded video. Use the download link below.</video>
+    <div class="demo-video-footer"><p id="demo-video-description">69 seconds · Captioned · Background music</p><a href="{{ url_for('static', filename='media/biobot-demo.mp4') }}" download="BioBot-demo.mp4">Download video</a></div>
+  </dialog>
 
   <dialog id="save-protocol-dialog" class="protocol-dialog">
     <form id="save-protocol-form">
@@ -191,101 +139,29 @@
     </form>
   </dialog>
 
-  <!-- Modal: Settings -->
-  {% if is_admin %}
-  <div id="admin-modal" class="modal hidden">
-    <div class="modal-backdrop"></div>
-    <div class="modal-content">
-      <div class="modal-header">
-        <h2>Administration</h2>
-        <button id="close-admin" class="modal-close-btn" aria-label="Close"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
-      </div>
-      <div class="settings-form">
-        <h3 class="admin-heading">Pending admin requests</h3>
-        <div id="admin-requests"><p class="admin-status">No pending requests.</p></div>
-        <h3 class="admin-heading">Device decks</h3>
-        <div id="admin-devices"></div>
-        <h3 class="admin-heading">Debug</h3>
-        <label><input id="debug-logs" type="checkbox"> Keep the log of every run (chat and code generation), successful or not, in biobot/logs/</label>
-      </div>
-    </div>
-  </div>
-  {% endif %}
-  <div id="settings-modal" class="modal hidden">
-    <div class="modal-backdrop"></div>
-    <div class="modal-content modal-lg">
-      <div class="modal-header">
-        <h2>
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
-          My Profile
-        </h2>
-        <button id="close-profile" class="modal-close-btn" aria-label="Close">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-        </button>
-      </div>
-      <div class="settings-form">
-        <div class="form-row">
-          <div class="form-group">
-            <label for="profile-first-name">First Name</label>
-            <input id="profile-first-name" type="text" />
-          </div>
-          <div class="form-group">
-            <label for="profile-last-name">Last Name</label>
-            <input id="profile-last-name" type="text" />
-          </div>
-        </div>
-        <div class="form-group">
-          <label for="profile-email">Email</label>
-          <input id="profile-email" type="email" />
-        </div>
-        <div class="form-group">
-          <label for="api_key">API Key</label>
-          <input type="password" id="api_key" placeholder="Enter your API key">
-        </div>
-        <div class="form-group">
-          <label for="profile-country">Country</label>
-          <input id="profile-country" type="text" />
-        </div>
-        {% if not is_admin %}
-        <div class="form-group admin-section">
-          {% if user.admin_status == 'requested' %}
-          <p class="admin-status">Admin access requested — awaiting approval.</p>
-          {% else %}
-          <button type="button" id="admin-request-btn" class="btn">Request admin access</button>
-          {% endif %}
-        </div>
-        {% endif %}
-      </div>
-      <div class="modal-footer">
-        <button id="edit-profile" class="btn btn-primary">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
-          Edit
-        </button>
-        <button id="save-profile" class="btn btn-accent hidden">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
-          Save Changes
-        </button>
-      </div>
-    </div>
-  </div>
+  <dialog id="device-documentation" aria-labelledby="device-documentation-title">
+    <div class="documentation-header"><h2 id="device-documentation-title">Documentation</h2><button id="documentation-close" type="button" class="code-action-icon" aria-label="Close documentation">×</button></div>
+    <label class="documentation-search">Search documentation<input id="documentation-search" type="search" placeholder="Search manuals and API references" maxlength="200"></label>
+    <p id="documentation-status" role="status" aria-live="polite"></p>
+    <div id="documentation-list"></div>
+    <details id="documentation-sources"><summary>Online sources</summary><div id="documentation-source-links"></div></details>
+    <section id="documentation-preview" hidden><button id="documentation-back" type="button" class="workspace-button">Back to documents</button><h3 id="documentation-file-name"></h3><pre id="documentation-text"></pre></section>
+  </dialog>
 
-  <!-- Modal: Notification -->
-  <div id="notification-modal" class="modal hidden">
-    <div class="modal-backdrop"></div>
-    <div class="modal-content modal-sm">
-      <div class="modal-icon modal-icon-success">
-        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
-      </div>
-      <p id="notification-text"></p>
-      <button id="notification-ok-btn" class="btn btn-primary" style="width:100%">OK</button>
-    </div>
-  </div>
+  {% include "_export_warning.html" %}
+  {% include "_account_dialogs.html" %}
 
   <footer class="funding-footer">{{ funding_acknowledgement() }}</footer>
+  <script src="/static/account.js"></script>
   <script src="/static/script.js"></script>
   <script src="/static/questions_renderer.js"></script>
-  <script src="/static/deck_universal.js"></script>
-  <script src="/static/floating_chat.js"></script>
-  <script src="/static/workspace.js"></script>
+  <script src="{{ asset_url('deck_universal.js') }}"></script>
+  <script src="{{ asset_url('floating_chat.js') }}"></script>
+  <script src="{{ asset_url('export_warning.js') }}"></script>
+  <script src="{{ asset_url('workspace.js') }}"></script>
+  <script src="{{ asset_url('landing_equipment.js') }}"></script>
+  <script src="{{ asset_url('maintenance.js') }}"></script>
+  <script src="{{ asset_url('device_documentation.js') }}"></script>
+  <script src="{{ asset_url('demo_video.js') }}"></script>
 </body>
 </html>

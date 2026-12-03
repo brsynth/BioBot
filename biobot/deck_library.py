@@ -1,7 +1,9 @@
 """Persistent device layouts, private protocol bindings, and published layout copies."""
+from api_budget import shared_setup
 import copy
 import hashlib
 import json
+import math
 import re
 import uuid
 
@@ -9,7 +11,7 @@ from psycopg2.extras import Json, RealDictCursor
 from config import get_db_connection
 from deck_visualizer import identify_device, generate_device_layout, bind_protocol
 
-BINDING_VERSION = 8  # BioBot-language protocols include tip moves.
+BINDING_VERSION = 9  # Generic instrument operations carry resolved settings and targets.
 CATALOG_VERSION = 4  # Broad catalogs with geometry and hardware schematics.
 
 
@@ -46,25 +48,33 @@ def init_deck_tables(cursor):
     """)
 
 
-def get_hardware_catalog(platform, position_type="labware", api_key=None):
+@shared_setup()
+def get_hardware_catalog(platform, position_type="labware", api_key=None, position=None):
     """Reuse a public hardware catalog across page loads and concurrent requests."""
     from deck_visualizer import get_catalog
     key = re.sub(r"[\s_-]", "", platform.strip().casefold())
+    context = None
+    if isinstance(position, dict):
+        context = {key: position[key] for key in ("id", "interface", "role", "allowed_types") if key in position}
+        if context:
+            key += ":position:" + hashlib.sha256(json.dumps(context, sort_keys=True).encode()).hexdigest()[:24]
     conn = get_db_connection()
     try:
         with conn, conn.cursor() as cursor:
             cursor.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"catalog:{key}:{position_type}",))
             cursor.execute("SELECT catalog FROM deck_catalogs WHERE platform_key = %s AND position_type = %s", (key, position_type))
             row = cursor.fetchone()
-            if row and row[0].get("_version") == CATALOG_VERSION:
+            # A position's compatible items belong to the device and come from its documentation; they are
+            # rebuilt from evidence rather than merged with older, unsourced suggestions.
+            version = f"{CATALOG_VERSION}+evidence" if context else CATALOG_VERSION
+            if row and row[0].get("_version") == version:
                 return row[0]
-            # Store only platform-wide suggestions, never a user's custom hardware.
-            catalog = get_catalog(platform, position_type, api_key=api_key, existing_catalog=row[0] if row else None)
+            catalog = get_catalog(platform, position_type, api_key=api_key, existing_catalog=row[0] if row and not context else None, **({"position": context} if context else {}))
             if not isinstance(catalog, dict) or not isinstance(catalog.get("categories"), list) or not catalog["categories"]:
                 raise ValueError("No hardware suggestions were returned. Please retry.")
-            if row:
+            if row and not context:
                 catalog = merge_catalogs(row[0], catalog)
-            catalog["_version"] = CATALOG_VERSION
+            catalog["_version"] = version
             cursor.execute("INSERT INTO deck_catalogs (platform_key, position_type, catalog) VALUES (%s, %s, %s) ON CONFLICT (platform_key, position_type) DO UPDATE SET catalog = EXCLUDED.catalog",
                            (key, position_type, Json(catalog)))
             return catalog
@@ -94,16 +104,16 @@ def merge_catalogs(previous, updated):
 # Only physical layout/default hardware is shared; protocol data never enters a template.
 FIELDS = {
     "grid": {"rows", "cols", "labels"},
-    "positions": {"fixed", "id", "labware", "labware_display", "type", "module", "row", "col", "aspect_ratio", "well_count", "well_rows", "well_columns", "visual"},
-    "instruments": {"name", "model", "mount", "tipracks"},
+    "positions": {"configurable", "fixed", "id", "labware", "labware_display", "type", "module", "row", "col", "x", "y", "width", "height", "shape", "aspect_ratio", "well_count", "well_rows", "well_columns", "visual"},
+    "instruments": {"configurable", "fixed", "name", "model", "mount", "tipracks"},
     "plate": {"name", "type", "format", "well_rows", "well_columns", "aspect_ratio"},
     "carrier": {"name", "type", "track", "positions"},
-    "carrier_position": {"fixed", "index", "labware", "labware_display", "type", "well_count", "well_rows", "well_columns", "aspect_ratio", "visual"},
+    "carrier_position": {"configurable", "fixed", "index", "labware", "labware_display", "type", "well_count", "well_rows", "well_columns", "aspect_ratio", "visual"},
 }
 
 
 def clean_layout(state):
-    if not isinstance(state, dict) or state.get("layout_type") not in {"grid", "linear", "plates"}:
+    if not isinstance(state, dict) or state.get("layout_type") not in {"grid", "linear", "plates", "spatial"}:
         raise ValueError("Choose a supported deck layout.")
 
     def take(value, fields):
@@ -115,12 +125,23 @@ def clean_layout(state):
     if state.get("arrangement") in {"side_by_side", "facing"}:
         layout["arrangement"] = state["arrangement"]
     if isinstance(state.get("sources"), list):  # what the layout is based on
-        layout["sources"] = [{"claim": str(s.get("claim", ""))[:300], "source": str(s.get("source", ""))[:500]}
+        # Free-text provenance (URLs, quoted excerpts): not a label, so only markup and control characters go.
+        text = lambda value, limit: re.sub(r"[<>\x00-\x1f]+", " ", str(value))[:limit]
+        layout["sources"] = [{"claim": text(s.get("claim", ""), 300), "source": text(s.get("source", ""), 500)}
                              for s in state["sources"][:40] if isinstance(s, dict)]
-    mounts = state.get("mounts", [])
-    if not isinstance(mounts, list) or any(not isinstance(mount, str) or not mount for mount in mounts):
-        raise ValueError("Instrument mounts must be a list of non-empty physical identifiers.")
-    layout["mounts"] = list(dict.fromkeys(mounts))
+    mounts = state.get("mounts")
+    if mounts is None:
+        mounts = []
+    if not isinstance(mounts, list):
+        raise ValueError("Instrument mounts must be a list of physical identifiers.")
+    identifiers = []
+    for mount in mounts:
+        if isinstance(mount, dict):
+            mount = next((mount[key] for key in ("id", "identifier", "mount", "name") if key in mount), None)
+        if not isinstance(mount, str) or not mount.strip():
+            raise ValueError("Each instrument mount must provide a non-empty physical identifier.")
+        identifiers.append(mount.strip())
+    layout["mounts"] = list(dict.fromkeys(identifiers))
     layout["grid"] = take(state.get("grid") or {}, FIELDS["grid"])
     layout["positions"] = [take(item, FIELDS["positions"]) for item in (state.get("positions") or [])]
     layout["instruments"] = [take(item, FIELDS["instruments"]) for item in (state.get("instruments") or [])]
@@ -147,12 +168,16 @@ def clean_layout(state):
             for child in value:
                 plain_values(child)
 
-    plain_values(layout)
+    plain_values({key: value for key, value in layout.items() if key != "sources"})
     def text_fields(item, keys):
         if any(item.get(key) is not None and not isinstance(item[key], str) for key in keys):
             raise ValueError("Hardware names and identifiers must be text.")
 
     text_fields(layout, ("platform",))
+    for item in [*layout["positions"], *layout["instruments"]]:
+        for flag in ("configurable", "fixed"):
+            if flag in item and type(item[flag]) is not bool:
+                raise ValueError("Configurability and fixed-location flags must be booleans.")
     for pos in layout["positions"]:
         if pos.get("aspect_ratio") is not None and (type(pos["aspect_ratio"]) not in (int, float) or not 0.1 <= pos["aspect_ratio"] <= 10):
             raise ValueError("Invalid hardware aspect ratio.")
@@ -174,6 +199,40 @@ def clean_layout(state):
             text_fields(pos, ("labware",))
             if type(pos.get("index")) is not int or not 0 <= pos["index"] < 4096:
                 raise ValueError("Invalid carrier position index.")
+    if layout["layout_type"] == "spatial":
+        workspace = take(state.get("workspace") or {}, {"width", "height", "shape", "view", "units", "label"})
+        def positive(value):
+            return type(value) in (int, float) and math.isfinite(value) and 0 < value <= 1000000
+        if not layout["positions"] and not all(positive(workspace.get(key)) for key in ("width", "height")):
+            workspace.update(width=1, height=1, units="relative")  # empty display, not physical dimensions
+        if not all(positive(workspace.get(key)) for key in ("width", "height")):
+            raise ValueError("Workspace dimensions must be finite positive numbers.")
+        if workspace.get("shape", "rectangle") not in {"rectangle", "ellipse"} or workspace.get("view", "top") not in {"top", "front"}:
+            raise ValueError("Invalid workspace shape or view.")
+        if workspace.get("units", "relative") not in {"mm", "relative"}:
+            raise ValueError("Workspace units must be mm or relative.")
+        for pos in layout["positions"]:
+            if not all(positive(pos.get(key)) for key in ("width", "height")):
+                raise ValueError("Physical positions need positive dimensions.")
+            for axis, size in (("x", "width"), ("y", "height")):
+                value = pos.get(axis)
+                if type(value) not in (int, float) or not math.isfinite(value) or value < 0 or value + pos[size] > workspace[size] + 1e-6:
+                    raise ValueError("Physical positions must fit inside the workspace.")
+            if pos.get("shape", "rectangle") not in {"rectangle", "ellipse"}:
+                raise ValueError("Invalid physical position shape.")
+        text_fields(workspace, ("label",))
+        # This description is rendered with textContent/setAttribute, not interpolated HTML.
+        # Keep strict identifier validation separate from ordinary descriptive punctuation.
+        plain_values({key: value for key, value in workspace.items() if key != "label"})
+        label = workspace.get("label")
+        if label is not None:
+            if re.search(r"[<>\x00-\x08\x0b\x0c\x0e-\x1f]", label):
+                raise ValueError("Workspace description must be plain text without markup or control characters.")
+            label = " ".join(label.split())
+            if len(label) > 2000:
+                raise ValueError("Workspace description must be at most 2000 characters.")
+            workspace["label"] = label
+        layout["workspace"] = workspace
     positions = layout["positions"]
     ids = [pos.get("id") for pos in positions]
     if any(not isinstance(value, str) or not value for value in ids) or len(set(ids)) != len(ids):
@@ -208,6 +267,8 @@ def compose_state(layout, binding):
                 raise ValueError(f"This deck has no position {patch.get('id')} required by the protocol.")
             continue
         pos.update({key: patch[key] for key in ("labware", "labware_display", "variable", "type", "module") if key in patch})
+        if not pos.get('labware_display') and pos.get('variable') and pos.get('type') not in (None,'','empty'):
+            pos['labware_display'] = pos['type'] or pos['variable']
         for key in ("well_count", "well_rows", "well_columns"):
             value = patch.get(key)
             if type(value) is int and 0 < value <= 4096:
@@ -276,6 +337,17 @@ def _choices(cursor, user_id, device_id):
     return [dict(row) for row in cursor.fetchall()]
 
 
+def _generate_layout(name, api_key, previous=None):
+    options = {'previous': previous} if previous is not None else {}
+    layout = generate_device_layout(name, api_key, **options)
+    try:
+        return clean_layout(layout)
+    except ValueError as error:
+        # One repair addresses generated schema errors; do not invent missing physical facts locally.
+        repaired = generate_device_layout(name, api_key, correction={'error':str(error),'layout':layout}, **options)
+        return clean_layout(repaired)
+
+
 def _default_deck(cursor, name, device_id, api_key):
     cursor.execute("SELECT * FROM deck_templates WHERE device_id = %s AND is_default", (device_id,))
     cached = cursor.fetchone()
@@ -294,12 +366,14 @@ def _default_deck(cursor, name, device_id, api_key):
     cursor.execute("SELECT * FROM deck_templates WHERE device_id = %s AND is_default", (device_id,))
     default = cursor.fetchone()
     if default is None:
-        layout = clean_layout(generate_device_layout(name, api_key))
+        layout = _generate_layout(name, api_key)
         layout["platform"] = name
         cursor.execute("""INSERT INTO deck_templates (id, device_id, device_name, name, is_default, layout)
                           VALUES (%s, %s, %s, %s, TRUE, %s) RETURNING *""",
                        (str(uuid.uuid4()), device_id, name, f"{name} default", Json(layout)))
         default = cursor.fetchone()
+        from device_identity import register_cached_device
+        register_cached_device(cursor,device_id,name)
     return default
 
 
@@ -312,7 +386,7 @@ def regenerate_default_deck(device_id, api_key=None):
             default = cursor.fetchone()
             if default is None:
                 raise ValueError("Unknown device.")
-            layout = clean_layout(generate_device_layout(default["device_name"], api_key, previous=default["layout"]))
+            layout = _generate_layout(default["device_name"], api_key, previous=default["layout"])
             layout["platform"] = default["device_name"]
             cursor.execute("UPDATE deck_templates SET layout = %s WHERE id = %s", (Json(layout), default["id"]))
             return default["device_name"]
@@ -321,14 +395,43 @@ def regenerate_default_deck(device_id, api_key=None):
 
 
 def known_device(known, name):
-    """The known device with this name, or the only one whose name contains it or is contained in it."""
+    """Match exact physical-model names; documented aliases are resolved through the catalog."""
     norm = lambda value: re.sub(r"[^a-z0-9]", "", str(value or "").lower())
     key = norm(name)
     exact = [item for item in known if key and norm(item["device_name"]) == key]
-    near = [item for item in known if key and norm(item["device_name"]) and (norm(item["device_name"]) in key or key in norm(item["device_name"]))]
-    return (exact or (near if len(near) == 1 else [None]))[0]
+    return exact[0] if exact else None
 
 
+
+def transfer_physics(profile):
+    """Use documented capabilities and drop-volume constraints, never a device-name rule."""
+    evidence = ' '.join(str(feature) for feature in profile.get('features', []))
+    if not re.search(r'acoustic.*(?:droplet|eject|transfer)', evidence, re.I):
+        return None
+    result = {'mechanism': 'acoustic_droplets'}
+    increments = []
+    units = {'nl': 1, 'ul': 1000, 'µl': 1000, 'μl': 1000, 'ml': 1000000}
+    for constraint in profile.get('constraints', []):
+        if not isinstance(constraint, dict):
+            continue
+        label = ' '.join(str(constraint.get(key, '')) for key in ('name','description'))
+        value, factor = constraint.get('multiple_of'), units.get(str(constraint.get('unit', '')).lower())
+        if constraint.get('source') and re.search(r'drop(?:let)?|transfer.*(?:increment|resolution)',label,re.I) and type(value) in (int,float) and math.isfinite(value) and value > 0 and factor:
+            increments.append(float(value)*factor)
+    if increments and len(set(increments)) == 1:
+        result['droplet_volume_nl'] = increments[0]
+    return result
+
+
+def _attach_transfer_physics(cursor, state, device_id):
+    cursor.execute('SELECT profile FROM device_catalog_jobs WHERE device_id=%s AND canonical_key IS NULL', (device_id,))
+    row = cursor.fetchone()
+    physics = transfer_physics((row or {}).get('profile') or {})
+    if physics:
+        state['_transfer_physics'] = physics
+
+
+@shared_setup()
 def get_device_deck(name, user_id, api_key=None, template_id=None, identified_device=None):
     """Open shared physical geometry before a protocol exists."""
     conn = get_db_connection()
@@ -336,10 +439,13 @@ def get_device_deck(name, user_id, api_key=None, template_id=None, identified_de
         with conn, conn.cursor(cursor_factory=RealDictCursor) as cursor:
             cursor.execute("SELECT DISTINCT device_id, device_name FROM deck_templates")
             known = [dict(row) for row in cursor.fetchall()]
-            # The picked device is locked: a known deck by (near) name, the validated device, or the picked name itself.
-            match = known_device(known, name)
+            # Resolve the selected model by exact name or verified alias before opening its saved deck.
+            match = (next((item for item in known if item["device_id"] == identified_device["device_id"]), None)
+                     if identified_device else known_device(known, name))
             device = ({"device_id": match["device_id"], "name": match["device_name"]} if match else identified_device
                       or {"device_id": re.sub(r"[^a-z0-9]+", "_", name.casefold()).strip("_")[:64] or "device", "name": name.strip()})
+            from device_identity import cached_device
+            device = cached_device(cursor,device)
             default = _default_deck(cursor, device["name"], device["device_id"], api_key)
             selected = _visible(cursor, user_id, template_id) if template_id else default
             if selected["device_id"] != device["device_id"]:
@@ -349,6 +455,7 @@ def get_device_deck(name, user_id, api_key=None, template_id=None, identified_de
             state["_library"] = {"selected": next(item for item in choices if item["id"] == str(selected["id"])),
                                  "alternatives": choices, "layout": copy.deepcopy(selected["layout"])}
             state["steps"] = []
+            _attach_transfer_physics(cursor,state,device["device_id"])
             return state
     finally:
         conn.close()
@@ -373,9 +480,16 @@ def get_deck(code, user_id, api_key=None, history=None, template_id=None, refres
                 import protocol_lang
                 cursor.execute("SELECT DISTINCT device_id, device_name FROM deck_templates")
                 known, structured = [dict(row) for row in cursor.fetchall()], protocol_lang.parse(code)
-                same = lambda name: known_device(known, name)
+                def same(name):
+                    if not name:
+                        return None
+                    from device_identity import lookup
+                    match = lookup(cursor,name) or known_device(known,name)
+                    return {"device_id": match["device_id"], "name": match["device_name"]} if match and match.get("device_id") else None
                 device = same(device_name) or (structured and same(structured.get("device"))) \
                     or identify_device(code, history or [], known, api_key)
+                from device_identity import cached_device
+                device = cached_device(cursor,device)
                 device_id, name = device["device_id"], device["name"]
                 if requested and requested["device_id"] != device_id:
                     raise ValueError("Choose a deck for the protocol's device.")
@@ -392,7 +506,8 @@ def get_deck(code, user_id, api_key=None, history=None, template_id=None, refres
             elif refresh_parameters and protocol["binding"].get("_version") != BINDING_VERSION:
                 # Upgrade extraction artifacts without regenerating the shared device layout.
                 import protocol_lang
-                cursor.execute("SELECT layout FROM deck_templates WHERE device_id = %s AND is_default", (protocol["device_id"],))
+                cursor.execute("SELECT layout FROM deck_templates WHERE id=%s OR (device_id=%s AND is_default) ORDER BY (id=%s) DESC NULLS LAST LIMIT 1",
+                               (protocol["template_id"],protocol["device_id"],protocol["template_id"]))
                 structured = protocol_lang.parse(code)
                 layout = cursor.fetchone()["layout"]
                 binding = (protocol_lang.binding(protocol_lang.match_positions(structured, [p.get("id") for p in layout.get("positions", [])]))
@@ -413,6 +528,7 @@ def get_deck(code, user_id, api_key=None, history=None, template_id=None, refres
             choices = _choices(cursor, user_id, protocol["device_id"])
             state["_library"] = {"selected": next(item for item in choices if item["id"] == str(selected["id"])),
                                  "alternatives": choices, "layout": selected["layout"]}
+            _attach_transfer_physics(cursor,state,protocol["device_id"])
             state["_protocol_code"] = code
             state["_parameters_pending"] = protocol["binding"].get("_version") != BINDING_VERSION
             state["_playback_pending"] = state["_parameters_pending"] and not state.get("steps")

@@ -35,6 +35,44 @@ def variant(**changes):
 
 
 class ExpansionTests(unittest.TestCase):
+    def test_unresolved_hardware_keeps_its_label_and_declared_geometry_without_inventing_an_identifier(self):
+        protocol=variant()
+        protocol['labware'][0].update(identifier=None,type='96-well plate')
+        protocol['labware'][1].update(identifier=None,type='12-channel reservoir')
+        binding=lang.binding(protocol)
+        self.assertIsNone(binding['positions'][0]['labware'])
+        self.assertEqual(binding['positions'][0]['labware_display'],'96-well plate')
+        self.assertEqual(binding['positions'][1]['labware_display'],'12-channel reservoir')
+        self.assertEqual(binding['positions'][1]['well_count'],12)
+        self.assertEqual(binding['positions'][0]['well_count'],96)
+
+    def test_empty_destination_can_declare_zero_initial_liquid(self):
+        protocol = variant(liquids=DILUTION['liquids'] + [{'name':'water','at':'plate:A1','volume_ul':0}],
+                           program=[{'transfer':{'from':'res:A1','to':'plate:A1','volume':50}}])
+        result = lang.expand(protocol)
+        empty = next(well for well in result['initial_wells'] if well['slot'] == '1')
+        self.assertEqual(empty['volume_ul'], 0)
+        self.assertEqual(empty['liquids'], [])
+        self.assertEqual(result['final_wells']['plate:A1']['volume_ul'], 50)
+
+    def test_invalid_initial_and_operation_volumes_are_rejected(self):
+        for value in (-1, float('inf'), float('nan')):
+            with self.subTest(initial=value), self.assertRaises(lang.ProtocolError):
+                lang.expand(variant(liquids=[{'name':'water','at':'plate:A1','volume_ul':value}]))
+        for value in (0, -1, float('inf'), float('nan')):
+            with self.subTest(operation=value), self.assertRaises(lang.ProtocolError):
+                lang.expand(variant(program=[{'transfer':{'from':'res:A1','to':'plate:A1','volume':value}}]))
+
+    def test_tip_disposal_requires_a_documented_trash_position(self):
+        with self.assertRaisesRegex(lang.ProtocolError, 'trash position'):
+            lang.expand(variant(labware=[lab for lab in DILUTION['labware'] if lab['type'] != 'trash']))
+
+    def test_deck_only_configuration_has_no_invented_operations(self):
+        protocol = variant(program=[], instruments=[], liquids=[], parameters={})
+        result = lang.expand(protocol)
+        self.assertEqual(result['steps'], [])
+        self.assertTrue(protocol['labware'])
+
     def test_serial_dilution_volumes_and_mixtures(self):
         result = lang.expand(DILUTION)
         self.assertEqual(len([s for s in result["steps"] if s["action"] == "transfer"]), 11)

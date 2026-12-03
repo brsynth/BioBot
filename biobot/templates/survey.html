@@ -1,0 +1,143 @@
+{% from "_brand.html" import liquid_handler %}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <script src="/static/theme.js" data-default-appearance="daylight"></script>
+  <title>BioBot — Survey</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='auth.css') }}">
+  <link rel="stylesheet" href="/static/theme.css">
+  <link href="https://fonts.googleapis.com/css2?family=Quicksand:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <style>
+    .survey-page .auth-container { max-width: 640px; }
+    .survey-q { border: 0; margin: 0 0 1.4rem; padding: 0; }
+    .survey-q legend { font-weight: 600; margin-bottom: .5rem; }
+    .survey-q .opts { display: flex; flex-wrap: wrap; gap: .4rem 1rem; align-items: center; }
+    .survey-q .opts label { display: inline-flex; gap: .3rem; align-items: center; font-weight: 400; }
+    .survey-q .opts input { width: auto; margin: 0; }
+    .survey-q textarea { width: 100%; min-height: 5rem; box-sizing: border-box; font: inherit; }
+    .survey-progress { font-weight: 600; opacity: .75; }
+    .survey-nav { display: flex; gap: .75rem; justify-content: center; }
+    .survey-nav .auth-btn { width: auto; text-decoration: none; padding: .45rem 1.1rem; }
+    .survey-nav .auth-btn:disabled { opacity: .4; cursor: not-allowed; }
+    .survey-q .hint { font-size: .85em; opacity: .7; }
+    .survey-task {border:1px solid currentColor;border-radius:12px;padding:1rem;margin:1rem 0;text-align:left}
+    .survey-task h3 {margin-top:0}
+    .survey-task .hint {font-size:.85em;opacity:.75;overflow-wrap:anywhere}
+    .survey-choice {border:1px solid currentColor;border-radius:12px;padding:1rem;margin:1rem 0;text-align:left}
+    .survey-choice h3 {margin:0 0 .25rem}
+    .survey-editing {border-left:3px solid currentColor;padding:.5rem .75rem;text-align:left;font-size:.9em}
+    .survey-task .task-text {max-height:7.5em;overflow-y:auto;padding:.5rem .75rem;margin:.5rem 0;border:1px solid currentColor;border-radius:8px;font-size:.9em;line-height:1.45;white-space:pre-wrap;overflow-wrap:anywhere;opacity:.9}
+    .survey-q select {width:100%;padding:.6rem;font:inherit;box-sizing:border-box}
+  </style>
+</head>
+<body class="auth-login survey-page">
+  <main class="login-page">
+    <header class="login-brand"><a href="/" title="Back to BioBot" data-close-tab>{{ liquid_handler() }}</a><h1>BioBot</h1></header>
+    <div class="auth-container">
+      {% if done %}
+      <h2>Survey completed</h2>
+      <p>Thank you, your answers are saved. What would you like to do next?</p>
+      <div class="survey-task"><h3>Your completed task</h3><div class="task-text" tabindex="0" role="region" aria-label="Task description">{{ task.task_text }}</div><p class="hint">Task {{ task.id }} · Assigned {{ task.assigned_at.isoformat(timespec='seconds') }}</p></div>
+      <div class="survey-choice"><h3>Edit your previous answers</h3><p class="hint">Change your answers for this task. Submitting again saves a new version; earlier versions are kept.</p><a href="/survey?page=1" class="auth-btn">Edit my answers</a></div>
+      <form class="survey-choice" method="POST" action="/survey/new"><input type="hidden" name="csrf_token" value="{{ session.survey_csrf }}"><input type="hidden" name="task_id" value="{{ task.id }}"><h3>Get a new task</h3><p class="hint">A new task starts a fresh survey; your completed attempt stays in the results.</p><button class="auth-btn" type="submit">Start a new task</button></form>
+      {% else %}
+      <h2>{{ form.title }}</h2>
+      {% if form.intro and page == 1 %}<p>{{ form.intro }}</p>{% endif %}
+      <section class="survey-task" aria-labelledby="assigned-task-title"><h3 id="assigned-task-title">Your assigned task</h3><div class="task-text" tabindex="0" role="region" aria-label="Task description">{{ task.task_text }}</div><p class="hint">Task {{ task.id }} · Assigned {{ task.assigned_at.isoformat(timespec='seconds') }}. This task stays the same when you return.</p><p class="hint">Do this task in your BioBot tab, then return here after your attempt. Only scripts generated after this task was assigned can be selected.</p></section>
+      {% if editing %}<p class="survey-editing" role="note">You are editing a survey you already submitted. Go through to the last page and submit to save the new version, If you leave before submitting, the version already submitted stays in the results. <a href="/survey">Back to survey summary</a></p>{% endif %}
+      <p class="survey-progress">Page {{ page }} of {{ n_pages }} — {{ current.title }}</p>
+      {% with messages = get_flashed_messages(with_categories=true) %}
+        {% if messages %}<div class="flash-messages">{% for category, message in messages %}<p class="flash {{ category }}">{{ message }}</p>{% endfor %}</div>{% endif %}
+      {% endwith %}
+      <form method="POST">
+        <input type="hidden" name="csrf_token" value="{{ session.survey_csrf }}">
+        <input type="hidden" name="task_id" value="{{ task.id }}">
+        {% for q in current.questions %}
+        {% set a = answers.get(q.id, "") %}
+        <fieldset class="survey-q" data-id="{{ q.id }}"{% if not q.optional %} data-required{% endif %}{% if q.unless %} data-unless='{{ q.unless|tojson }}'{% endif %}>
+          <legend>{{ first + loop.index }}. {{ q.text }}{% if q.optional %} <span class="hint">(optional)</span>{% endif %}</legend>
+          {% if q.type == "text" %}
+            <textarea name="{{ q.id }}">{{ a }}</textarea>
+          {% elif q.type == "protocol_run" %}
+            <select name="{{ q.id }}" aria-label="{{ q.text }}"><option value="">Choose your generated script</option>{% for identifier, label in run_choices.items() %}<option value="{{ identifier }}" {{ 'selected' if a == identifier }}>{{ label }}</option>{% endfor %}</select>
+            <button type="button" id="refresh-survey-runs">Refresh generated scripts</button><p id="survey-runs-status" role="status" class="hint"></p>
+            <p class="hint">Only scripts generated with your own account after this task was assigned appear here. {% if not run_choices %}No scripts are available for this task yet. Use Generate code in BioBot before completing this path, or select the unsuccessful-attempt option above.{% endif %}</p>
+          {% elif q.type == "scale" %}
+            <div class="opts">
+              {% if q.labels %}<span class="hint">{{ q.labels[0] }}</span>{% endif %}
+              {% for v in range(q.min, q.max + 1) %}<label><input type="radio" name="{{ q.id }}" value="{{ v }}" {{ "checked" if a == v|string }}>{{ v }}</label>{% endfor %}
+              {% if q.labels %}<span class="hint">{{ q.labels[1] }}</span>{% endif %}
+            </div>
+          {% else %}
+            {% set picked = a.split("; ") %}
+            <div class="opts">
+              {% for o in q.options %}<label><input type="{{ 'checkbox' if q.type == 'multi' else 'radio' }}" name="{{ q.id }}" value="{{ o }}" {{ "checked" if o in picked }}>{{ o }}</label>{% endfor %}
+            </div>
+          {% endif %}
+        </fieldset>
+        {% endfor %}
+        <div class="survey-nav">
+          {% if page > 1 %}<button type="submit" name="go" value="back" class="auth-btn" formnovalidate>← Previous</button>{% endif %}
+          <button type="submit" name="go" value="next" class="auth-btn">{{ "Next →" if page < n_pages else "Finish" }}</button>
+        </div>
+      </form>
+      {% endif %}
+      <p class="auth-footer"><a href="/" data-close-tab>← Back to BioBot</a></p>
+    </div>
+  </main>
+  <script>
+    // The survey opens in its own tab from the BioBot header: close it to return to BioBot,
+    // or navigate there if the browser refuses (e.g. the survey was opened directly).
+    for (const link of document.querySelectorAll('[data-close-tab]')) {
+      link.addEventListener('click', event => {
+        event.preventDefault();
+        window.close();
+        setTimeout(() => { if (!window.closed) location.href = link.href; }, 200);
+      });
+    }
+  </script>
+  <script>
+    // Hide questions whose "unless" answer is picked; Next stays disabled until every shown required question is answered.
+    const form = document.querySelector("form");
+    if (form && form.querySelector('button[value="next"]')) {
+    const savedAnswers = {{ answers|default({})|tojson }};
+    const value = id => {
+      const inputs = [...form.querySelectorAll(`[name="${id}"]`)];
+      if (!inputs.length) return savedAnswers[id] || "";
+      return inputs.filter(i => !["radio","checkbox"].includes(i.type) || i.checked).map(i => i.value.trim()).filter(Boolean).join("; ");
+    };
+    const sets = [...form.querySelectorAll(".survey-q")];
+    const next = form.querySelector('button[value="next"]');
+    const refresh = () => {
+      sets.forEach(f => { f.hidden = Object.entries(JSON.parse(f.dataset.unless || "{}")).some(([k, v]) => value(k) === v); });
+      next.disabled = sets.some(f => !f.hidden && "required" in f.dataset && !value(f.dataset.id));
+    };
+    form.addEventListener("input", refresh);
+    form.addEventListener("change", refresh);
+    const scripts = form.querySelector('select[name="protocol_run"]');
+    if (scripts) {
+      const loadRuns = async () => {
+        const status = document.getElementById('survey-runs-status');
+        try {
+          const response = await fetch('/survey/runs', {cache:'no-store'});
+          if (!response.ok) throw new Error('Unable to refresh scripts. Please sign in or try again.');
+          const data = await response.json();
+          if (data.task_id !== form.elements.task_id.value) throw new Error('Your assigned task changed. Reload this page to continue.');
+          const selected = scripts.value;
+          scripts.replaceChildren(new Option('Choose your generated script',''));
+          for (const [id,label] of Object.entries(data.runs)) scripts.append(new Option(label,id,false,id === selected));
+          status.textContent = Object.keys(data.runs).length ? 'Generated scripts updated.' : 'No scripts generated for this task yet.';
+          refresh();
+        } catch (error) {status.textContent = error.message;}
+      };
+      document.getElementById('refresh-survey-runs').addEventListener('click',loadRuns);
+      document.addEventListener('visibilitychange',() => {if (!document.hidden) loadRuns();});
+      window.addEventListener('focus',loadRuns);
+    }
+    refresh();
+    }
+  </script>
+</body>
+</html>

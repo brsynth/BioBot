@@ -3,8 +3,6 @@ import os, time
 import secrets
 from pathlib import Path
 
-light_functions_model = "gpt-4o-mini"
-biobot_model = "gpt-5.6-sol"
 
 def get_flask_secret_key():
     """Keep the generated secret across restarts so saved chats remain readable."""
@@ -23,6 +21,13 @@ def get_flask_secret_key():
 
 
 def get_api_key(required=True):
+    """Installation-wide key: the one set in Administration, else the deployment secret or environment."""
+    try:
+        from model_settings import system_api_key
+        if system_api_key():
+            return system_api_key()
+    except Exception:
+        pass
     secret_path = "/run/secrets/biobot_api_key"
     if os.path.exists(secret_path):
         with open(secret_path, "r") as f:
@@ -85,9 +90,14 @@ def init_db():
                 name TEXT NOT NULL
             );
         """)
+        cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS session_version INTEGER NOT NULL DEFAULT 0")
+        cur.execute("""CREATE TABLE IF NOT EXISTS admin_audit (id BIGSERIAL PRIMARY KEY, actor_id INTEGER, action TEXT NOT NULL, target TEXT NOT NULL, changed_fields JSONB NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())""")
         cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS admin_status TEXT")  # NULL, 'requested' or 'approved'
         cur.execute("ALTER TABLE chat_names ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ")
         cur.execute("ALTER TABLE chat_names ADD COLUMN IF NOT EXISTS device_name TEXT")
+        cur.execute("ALTER TABLE chat_names ADD COLUMN IF NOT EXISTS workspace_state TEXT")
+        cur.execute("ALTER TABLE chat_names ADD COLUMN IF NOT EXISTS device_job TEXT")
+        cur.execute("ALTER TABLE chat_names ADD COLUMN IF NOT EXISTS device_job_seen BOOLEAN NOT NULL DEFAULT FALSE")
         cur.execute("""
             CREATE TABLE IF NOT EXISTS saved_protocols (
                 id UUID PRIMARY KEY,
@@ -131,8 +141,25 @@ def init_db():
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             );
         """)
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS survey_responses (
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                question_id TEXT NOT NULL,
+                answer TEXT,
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                PRIMARY KEY (user_id, question_id)
+            );
+        """)
         from deck_library import init_deck_tables
         init_deck_tables(cur)
+        from model_settings import init_settings_tables
+        init_settings_tables(cur)
+        from api_budget import init_usage_table
+        init_usage_table(cur)
+        from survey_results import init_tables as init_survey_tables
+        init_survey_tables(cur)
+        from device_catalog import init_catalog_tables
+        init_catalog_tables(cur)
         conn.commit()
     finally:
         conn.close()

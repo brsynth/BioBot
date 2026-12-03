@@ -1,0 +1,22 @@
+BioBot demo soundtrack
+
+Track: Sunset Plains
+Creator/uploader: Yoiyami
+Source page: https://opengameart.org/content/sunset-plains
+Original download: https://opengameart.org/sites/default/files/sunset_plains.wav
+License: CC0 1.0 Universal Public Domain Dedication
+License URL: https://creativecommons.org/publicdomain/zero/1.0/
+Verified on: 2026-12-02
+
+The source page lists CC0 and states:
+"CC0 — Free to use in any project (no attribution required)"
+
+Use in this video: first 69 seconds; quiet background level (target -24 LUFS),
+1.5-second fade-in and 3-second fade-out; stereo AAC at 160 kbit/s.
+The video stream is copied without re-encoding.
+
+Original WAV SHA-256: f3750f8eda8bf42662b12f5726404675689b50f05ccaa968c5cb2e33d9172a62
+
+This dedication covers the soundtrack. Other repository assets retain their
+existing licenses. Source and creator are recorded here for provenance;
+attribution is not required by CC0.

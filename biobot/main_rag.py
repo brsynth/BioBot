@@ -6,12 +6,16 @@ import time
 import json
 import tempfile
 from openai import OpenAI
+from api_budget import metered_openai
+OpenAI = metered_openai(OpenAI)
 import sys
-from config import get_api_key, biobot_model, light_functions_model
+from config import get_api_key
+from model_settings import model_for
 from documentation_index import load_or_build_index, get_text_embedding_with_retry as _embed
 from feasibility_check import check_feasibility, format_feasibility_response
 from handlers import detect_handler
 from questionnaire import check_sufficient_info
+from workspace_context import DECK_MESSAGE, WORKSPACE_GUIDANCE, current_workspace_context
 import protocol_lang
 
 
@@ -79,7 +83,7 @@ def consolidate_request(query, history, api_key):
     )
 
     response = client.responses.create(
-        model=light_functions_model,
+        model=model_for("light"),
         input=[
             {
                 "role": "system",
@@ -87,6 +91,7 @@ def consolidate_request(query, history, api_key):
 Given a conversation between a user and an assistant about a protocol request, 
 write a structered, complete, self-contained protocol description that consolidates 
 ALL the information provided across the entire conversation. Preserve the requested output language or file format; otherwise use the format documented for the selected device.
+Do not turn schematic loading coordinates or routine choices delegated to the model into experimental constraints.
 Preserve "Don't know" answers as delegated choices, not supplied facts. Distinguish justified defaults from unresolved essential facts, retain actual values and units, and require adopted defaults to be stated explicitly in the output.
 
 Note that the request will be sent to an LLM. Restructure it and write it in natural langage in 3th person (the user wants to...) describing what the user wants to do, as if he had provided everything upfront.
@@ -107,12 +112,13 @@ def get_text_embedding_with_retry(text, retries=5, delay=2):
 
 
 # ----------- COMPLETION -------------
-def run_gpt(user_message, model=biobot_model):
+def run_gpt(user_message, model=None):
+    model = model or model_for("main")
     client = get_openai_client(user_api_key)
     messages = [
         {
             "role": "system",
-            "content": "You are an expert assistant specialized in lab automation with every kind of liquid handler. Generate full, clean and functional file for lab automation protocols. You assist the user, don't let him finish your job or fill something. Don't let anything empty, you should be sure that you completed anything no matter the file type or liquid handler."
+            "content": "You are an expert assistant specialized in programmable biology instruments. Produce the requested artifact using documented capabilities and formats. Never invent proprietary file serialization, hardware definitions, command syntax, or access to unavailable tools. State limitations honestly when the requested complete artifact cannot be produced. Never represent a partial result as a complete application."
         },
         {
             "role": "user",
@@ -198,24 +204,26 @@ def validate_llm_review(code, handler_config, context_chunks, question):
 
     client = get_openai_client(user_api_key).with_options(timeout=120, max_retries=0)
     response = client.responses.create(
-        model=biobot_model,
+        model=model_for("main"),
         tools=[{"type": "web_search"}],
         input=[
             {
                 "role": "system",
-                "content": f"""You are a specialized reviewer in {handler_name} liquid handling protocol automation.
+                "content": f"""You are a specialized reviewer in {handler_name} biology instrument protocol automation.
 
 Your task is to analyze and compare a generated {output_type} script for a {handler_name} robot with similar existing protocols, files and references in order to determine if it is correct and functional.
 
 You have access to web search. USE IT to look up the official {handler_name} documentation, verify function signatures, check valid labware names, and confirm correct usage patterns.
 
-Note that sometimes, the generated output can be a script to generate another file usable for the liquid handler (example: python script to generate csv file that will be used). Make sure to make the difference and analyze the logic of the usable file.
+Note that sometimes, the generated output can be a script to generate another file usable for the instrument (example: python script to generate csv file that will be used). Make sure to make the difference and analyze the logic of the usable file.
 
 RESPONSE FORMAT:
 - If the code is correct and would work: respond with exactly and only "PASS".
 - If there are issues: explain why
 
-Don't be strict and accurate. Minor issues are not failures. Focus on big issues that would prevent the code from working correctly on a real {handler_name} instrument. You PASS if the file has the minimal satisfied conditions."""
+Reject refusal prose, instructions masquerading as code, guessed proprietary formats, or claims to use an unavailable exporter/simulator.
+Check documented import compatibility and operational meaning. Minor presentation issues are not failures.
+Only return PASS when the requested file genuinely meets its stated scope."""
             },
             {
                 "role": "user",
@@ -227,7 +235,7 @@ Don't be strict and accurate. Minor issues are not failures. Focus on big issues
     review = response.output_text.strip()
     review = str(review)
 
-    if "pass" in review.lower():
+    if review.strip().upper() == 'PASS':
         return True, "PASS"
     else:
         # Extract the feedback (everything after "FAIL")
@@ -292,6 +300,7 @@ def run_query_and_fix(question, chunks, chunk_sources, index, handler_config, ma
     retrieved_sources = [chunk_sources[i] for i in I.tolist()[0]]
 
     context = "\n\n".join(retrieved_chunks)
+    context += "\nCurrent local device profile (including administrator corrections):\n" + json.dumps({key: handler_config.get(key) for key in ("features", "constraints", "output_type", "output_format", "programming_interface")})
     handler_name = handler_config["name"]
     log("REQUEST", question)
     log("HANDLER", json.dumps({k: handler_config.get(k) for k in ("name", "validation_strategy", "simulate_cmd", "output_type", "file_extension")}, indent=2))
@@ -328,8 +337,13 @@ Query: {question}
             break
 
         last_code = code
+        if export_mode:
+            from partial_export import is_refusal
+            if is_refusal(code):
+                last_error = code
+                break
 
-        print(f"STEP:Attempt {attempt} — validating via {strategy_label}...", flush=True)
+        print("STEP:Checking the generated code...", flush=True)
         time.sleep(1)
         log(f"ATTEMPT {attempt} — CODE", code)
         passed, feedback = validate_code(code, handler_config, retrieved_chunks, question)
@@ -355,7 +369,7 @@ Query: {question}
             return code, retrieved_chunks, retrieved_sources, attempt, "", code
             
 
-        print(f"STEP:Validation failed on attempt {attempt} — correcting errors...", flush=True)
+        print("STEP:Correcting issues found during code checks...", flush=True)
         prompt = f"""
 The following {output_type} output for the {handler_name} platform has issues:
 
@@ -388,7 +402,6 @@ def _expected_end_state(question, protocol):
     return answer.get("expected", []) if isinstance(answer, dict) else []
 
 
-DECK_MESSAGE = "The user selected this physical deck configuration."
 
 
 def deck_positions(history):
@@ -414,18 +427,28 @@ def design_protocol(question, chunks, index, handler_config, max_attempts=3, pos
     limits = f"{handler_config['name']} specifications, limits, requirements and compatible labware"
     found = [i for query in (question, limits) for i in index.search(np.array([get_text_embedding_with_retry(query)]), k=5)[1].tolist()[0]]
     context = "\n\n".join(chunks[i] for i in dict.fromkeys(found))
+    context += "\nCurrent local device profile (including administrator corrections):\n" + json.dumps({key: handler_config.get(key) for key in ("features", "constraints", "output_type", "output_format", "programming_interface")})
     prompt = (f"Documentation for {handler_config['name']}:\n---\n{context}\n---\n"
               f"Write this request as a protocol for BioBot's simulator; device code is generated later.\n{protocol_lang.LANGUAGE_SPEC}\n"
               + (f"\nThe deck's positions are exactly: {json.dumps(positions)}. Labware must use these ids.\n" if positions else "")
               + f"\nRequest: {question}")
     expected, text, problems = None, "", []
     for attempt in range(1, max_attempts + 1):
-        print(f"STEP:Attempt {attempt} — writing and checking the protocol...", flush=True)
+        print("STEP:Preparing and checking your protocol..." if attempt == 1 else "STEP:Correcting issues found during protocol checks...", flush=True)
+        log(f"PROTOCOL ATTEMPT {attempt}")
         try:
             text = strip_code_fences(run_gpt(prompt))
             protocol = json.loads(text)
             if os.environ.get("BIOBOT_DEVICE") and isinstance(protocol, dict):
                 protocol["device"] = os.environ["BIOBOT_DEVICE"]  # the chat's locked device
+            if not isinstance(protocol, dict):
+                raise ValueError("A protocol must be a JSON object.")
+            declared = protocol.setdefault("constraints", [])
+            if not isinstance(declared, list):
+                raise ValueError("Protocol constraints must be a list.")
+            for rule in handler_config.get("constraints") or []:
+                if rule.get("rule") and rule.get("applies_to") in {"transfer", "mix", "step", "well", "device_op"} and rule not in declared:
+                    declared.append(rule)
             protocol_lang.expand(protocol, positions)
             if expected is None:
                 expected = _expected_end_state(question, protocol)
@@ -439,17 +462,16 @@ def design_protocol(question, chunks, index, handler_config, max_attempts=3, pos
 
 
 def read_back_difference(code, handler_config, protocol):
-    """Translate exported code back into the BioBot language; describe how its liquid movements differ."""
+    """Translate exported code back into the BioBot language; compare liquid movements and general instrument operations."""
     print("STEP:Checking that the code reproduces the protocol...", flush=True)
     try:
         back = _json_answer(
             f"Translate this {handler_config['name']} script into the BioBot protocol language, describing only what the script does. "
             f"Reuse these labware and liquids declarations: {json.dumps({k: protocol.get(k) for k in ('labware', 'instruments', 'liquids')})}.\n"
             f"{protocol_lang.LANGUAGE_SPEC}\n\nScript:\n{code}")
-        got, want = protocol_lang.movements(back), protocol_lang.movements(protocol)
+        return protocol_lang.execution_difference(back, protocol)
     except ValueError as error:
         return f"the script could not be read back: {error}"
-    return protocol_lang.movement_difference(got, want)
 
 
 # ============================================================
@@ -490,6 +512,9 @@ if export_mode:
 else:
     search_query = None
     consolidated_query = consolidate_request(user_query, chat_history, user_api_key)
+    workspace = current_workspace_context(chat_history)
+    if workspace:
+        consolidated_query += "\n\n" + WORKSPACE_GUIDANCE + "\nCurrent workspace (apply the latest requested changes to this baseline):\n" + workspace
     # 2b. Feasibility check — is the protocol physically/logically possible?
     print("STEP:Checking protocol feasibility...", flush=True)
     feasibility_result = check_feasibility(consolidated_query, user_api_key)
@@ -497,7 +522,7 @@ else:
 if feasibility_result is not None:
     if not feasibility_result.get("feasible"):
         # Protocol is NOT feasible — tell user and stop
-        print(format_feasibility_response(feasibility_result), flush=True)
+        print("FAILED_CODE:" + format_feasibility_response(feasibility_result), flush=True)
         sys.exit(0)
     else:
         # Feasible with warnings — print them inline and continue
@@ -551,9 +576,11 @@ consolidated_query += (f"\n\nWrite the output in the {handler_config['name']}'s 
                        + ", exactly as the device's software imports it, as described in the documentation. "
                        "Never answer in BioBot's own JSON protocol language.")
 
-# Export: the code, read back into the BioBot language, should make the same liquid movements.
+# Export read-back checks liquid movements and general instrument operations.
 # A validated script is kept even if the read-back still differs; the difference is reported as a warning.
 source_protocol = protocol_lang.parse(user_query)
+difference = None
+partial = None
 for attempt in range(2):
     final_code, sources_used, file_refs, attempts, last_error, last_code = \
         run_query_and_fix(consolidated_query, chunks, chunk_sources, index, handler_config, search_query=search_query)
@@ -562,6 +589,32 @@ for attempt in range(2):
         break
     if attempt == 0:
         consolidated_query += f"\n\nA previous script did not reproduce the protocol: {difference}."
+if not final_code and source_protocol:
+    print('STEP:Preparing a supported partial export...',flush=True)
+    from partial_export import generate_partial_export
+    def fetch_source_text(url):
+        from doc_fetcher import fetch_page_content
+        import fitz
+        content, _, kind = fetch_page_content(url)
+        if kind == 'pdf':
+            with fitz.open(stream=content, filetype='pdf') as document:
+                return '\n'.join(page.get_text() for page in document)
+        return content if isinstance(content, str) else None
+    def ask_partial_json(prompt):
+        response = get_openai_client(user_api_key).with_options(timeout=120,max_retries=0).responses.create(
+            model=model_for('main'), tools=[{'type':'web_search'}],
+            input=[{'role':'system','content':'You prepare documented device-importable files. Partial exports are allowed only with complete and accurate limitations. Use official primary documentation; never invent unsupported formats. Return only the requested JSON object.'},
+                   {'role':'user','content':prompt}])
+        return json.loads(strip_code_fences(response.output_text))
+    try:
+        partial = generate_partial_export(source_protocol,handler_config['name'],
+            '\n\n'.join(sources_used),ask_partial_json,log,fetch_source_text)
+    except (ValueError,TypeError,KeyError) as error:
+        log('PARTIAL EXPORT UNAVAILABLE',str(error))
+    if partial:
+        final_code = partial['code']
+        difference = None
+        print('STEP:__WARNING__:' + json.dumps(partial['warning'],ensure_ascii=False),flush=True)
 log("OUTCOME", f"final code: {'yes' if final_code else 'no'}\nread-back difference: {difference or 'none'}\nlast error:\n{last_error}")
 if final_code:
     discard_log()
@@ -574,7 +627,9 @@ if final_code:
 
     # Priority 1: Check if the LLM wrapped the output in markdown fences (```format ... ```)
     fence_match = re.match(r'^```(\w+)\s*\n([\s\S]*?)```\s*$', content)
-    if fence_match:
+    if partial:
+        fmt = partial['format']
+    elif fence_match:
         fmt = fence_match.group(1).lower()
         content = fence_match.group(2).strip()
         # Normalize common aliases
@@ -600,8 +655,8 @@ else:
     print("STEP:Generation failed — preparing last attempt for review...", flush=True)
     time.sleep(2)
     fail_msg = (
-        "I wasn't able to generate a fully functional script after several attempts. "
-        f"Validation kept failing: …{(last_error or 'no details').strip()[-800:]} "
-        "Here is the latest version of the script I generated — it may need some manual adjustments:"
+        "No device file was generated. BioBot could not verify a complete native application "
+        "or a supported partial import for this device. Your protocol and deck have been kept.\n\n"
+        f"Export details: {(last_error or 'The generated file did not pass validation.').strip()[-800:]}"
     )
     print("FAILED_CODE:" + fail_msg + "___CODE_SEP___" + (last_code or "# No code was generated."), flush=True)

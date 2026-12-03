@@ -14,7 +14,8 @@ class WorkspaceTests(unittest.TestCase):
         import config
         import app
         import deck_library
-        self.server, self.library = app, deck_library
+        import device_catalog
+        self.server, self.library, self.catalog = app, deck_library, device_catalog
         preloader = patch("documentation_index.preload_documentation")
         self.preload = preloader.start()
         self.addCleanup(preloader.stop)
@@ -25,13 +26,20 @@ class WorkspaceTests(unittest.TestCase):
             cursor.execute(f'CREATE SCHEMA "{self.schema}"')
         conn.close()
         self.addCleanup(self.drop_schema)
-        for module in (config, app, deck_library):
+        for module in (config, app, deck_library, device_catalog):
             p = patch.object(module, "get_db_connection", side_effect=self.connection)
             p.start(); self.addCleanup(p.stop)
         config.init_db()
+        for name, replacement in {
+            'start_catalog': lambda *args: None,
+            'request_device': lambda name, *args: {'status':'ready','device_id':'xyz','name':name},
+        }.items():
+            p = patch.object(device_catalog, name, side_effect=replacement)
+            p.start(); self.addCleanup(p.stop)
         conn = self.connection()
         with conn, conn.cursor() as cursor:
             cursor.execute("INSERT INTO users (id, first_name) VALUES (1, 'First'), (2, 'Second')")
+            cursor.execute("UPDATE device_catalog_build SET status='complete', discovery_done=TRUE WHERE id=1")
         conn.close()
         self.client = app.app.test_client()
         self.login(1)
@@ -57,6 +65,27 @@ class WorkspaceTests(unittest.TestCase):
         response = self.client.post("/protocols", json={"name": "My experiment", "code": "print('original')", "device": "Robot XYZ"})
         self.assertEqual(response.status_code, 201)
         return response.get_json()["id"]
+
+    def test_private_deck_survives_fresh_page_session(self):
+        chat_id = self.client.post("/chat", json={}).get_json()["chat_id"]
+        snapshot = {"code": None, "originalCode": None, "sourceCode": None, "changes": [],
+                    "layout": {"platform": "Robot XYZ", "layout_type": "grid", "positions": [
+                        {"id": "1", "labware": "plate_96", "type": "plate"},
+                        {"id": "2", "labware": "reservoir", "type": "reservoir"}]}}
+        url = f"/chat/{chat_id}/workspace"
+        self.assertEqual(self.client.put(url, json=snapshot).status_code, 200)
+        conn = self.connection()
+        with conn, conn.cursor() as cursor:
+            cursor.execute("SELECT workspace_state FROM chat_names WHERE chat_id=%s", (chat_id,))
+            self.assertTrue(cursor.fetchone()[0].startswith("gAAAAA"))
+        conn.close()
+        # Cmd+R starts a new page session: no in-memory deck cache participates.
+        self.client = self.server.app.test_client()
+        self.login(1)
+        self.assertEqual(self.client.get(url).get_json(), snapshot)
+        self.login(2)
+        self.assertEqual(self.client.get(url).status_code, 404)
+        self.assertEqual(self.client.put(url, json=snapshot).status_code, 404)
 
     def test_protocol_snapshot_is_encrypted_and_private(self):
         protocol_id = self.save()
@@ -154,7 +183,7 @@ class WorkspaceTests(unittest.TestCase):
                 response = self.client.post(f"/chat/{chat}/device", json={"device": "Robot XYZ"})
                 self.assertEqual(response.status_code, 200)
                 self.assertEqual(response.get_json()["steps"], [])
-            self.assertEqual(identify.call_count, 1)
+            self.assertEqual(identify.call_count, 0)
             self.assertEqual(generate.call_count, 1)
         self.assertEqual(self.preload.call_args.args[0], "Robot XYZ")
         self.assertEqual(self.client.get("/devices").get_json(), ["Robot XYZ"])
@@ -177,7 +206,8 @@ class WorkspaceTests(unittest.TestCase):
         with patch.object(self.server, "dispatch_device", return_value=device) as dispatch, \
              patch.object(self.library, "identify_device") as identify, \
              patch.object(self.library, "generate_device_layout", return_value=base):
-            self.assertEqual(self.client.post("/devices/validate", json={"device": "robot xyz"}).get_json(), device)
+            result = self.client.post("/devices/validate", json={"device": "robot xyz"}).get_json()
+            self.assertEqual({key:result[key] for key in device}, device)
             chat = self.client.post("/chat").get_json()["chat_id"]
             response = self.client.post(f"/chat/{chat}/device", json={"device": "Robot XYZ"})
             self.assertEqual(response.status_code, 200)
