@@ -957,7 +957,9 @@ def survey(kind='student'):
                         flash('Select a generated device script or upload your downloaded script file.','error')
                         return redirect(f'{base}?page=1')
                 record_submission(conn, user_id, kind, run)
-                submit(conn, task, updated_answers, run)
+                submitted_answers = {key: value for key, value in updated_answers.items()
+                                     if key not in ('protocol_upload', 'uploaded_run')}
+                submit(conn, task, submitted_answers, run)
             conn.commit()
             if request.form.get("go") == "back":
                 return redirect(f"{base}?page={max(1,page - 1)}")

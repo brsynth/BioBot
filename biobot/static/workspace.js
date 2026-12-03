@@ -424,13 +424,14 @@
         const control = document.createElement("button");
         control.type = "button";
         control.className = action === "Rename" ? "rename-chat-btn" : "delete-chat-btn";
-        control.title = `${action} protocol`;
+        control.title = action === "Remove" ? "Move protocol to Trash (restorable)" : "Rename protocol";
         control.setAttribute("aria-label", control.title);
         control.innerHTML = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${action === "Rename"
           ? '<path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>'
           : '<polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>'}</svg>`;
         control.addEventListener("click", async () => {
           if (action === "Remove") {
+            if (!confirm('Move this saved protocol to Trash? You can restore it from Trash.')) return;
             control.disabled = true;
             try {
               await json(`/protocols/${protocol.id}`, {method: "DELETE"});

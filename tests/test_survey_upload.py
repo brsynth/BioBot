@@ -79,6 +79,8 @@ class SurveyUploadTests(unittest.TestCase):
         self.route(2, {'checks':'Checked volumes', 'revisions':'None'})
         self.route(3, {'ease':'4', 'trust':'3', 'features':['Chat','Code export']})
         self.assertEqual(self.route(4, {'code_tested':'No'}), '/survey?done=1')
+        self.assertNotIn('protocol_upload', self.submit.call_args.args[2])
+        self.assertNotIn('uploaded_run', self.submit.call_args.args[2])
         run = self.submit.call_args.args[3]
         self.assertEqual(self.open(run['code']), 'print("script")\n')
         self.assertEqual(run['format'], 'uploaded text')

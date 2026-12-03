@@ -124,10 +124,10 @@
       const answerList = entries => {
         const list = node('dl');
         for (const [key, value] of entries) {
-          if (!value || !String(value).trim()) continue;
+          if (['protocol_upload', 'uploaded_run'].includes(key) || !value || !String(value).trim()) continue;
           const question = questions.get(key);
           list.append(node('dt', question ? `${question.page} · ${question.text}` : key),
-            node('dd', key === 'protocol_run' ? 'Own generated script selected' : value));
+            node('dd', key === 'protocol_run' ? (String(value).startsWith('upload:') ? 'Participant-uploaded script' : 'Own generated script selected') : value));
         }
         return list;
       };
@@ -161,8 +161,9 @@
                 const run = await api(`/admin/survey/${user.id}/run?submission=${encodeURIComponent(entry.id)}`);
                 const definition = node('details');
                 definition.append(node('summary', 'Protocol definition'), node('pre', run.protocol, 'admin-survey-code'));
-                script.append(node('p', `Generated ${stamp(run.generated_at)}`, 'admin-help'),
-                  node('pre', run.code, 'admin-survey-code'), definition);
+                script.append(node('p', run.generated_at ? `Generated ${stamp(run.generated_at)}` : 'Participant-uploaded script · generation date unverified', 'admin-help'),
+                  node('pre', run.code, 'admin-survey-code'));
+                if (run.protocol) script.appendChild(definition);
                 loaded = true;
               }
               script.hidden = !script.hidden;
