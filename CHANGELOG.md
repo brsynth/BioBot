@@ -2,6 +2,36 @@
 
 <!-- version list -->
 
+## v1.8.0-rc.1 (2026-12-03)
+
+### Bug Fixes
+
+- **feedback**: Clarify uploaded scripts and protect workspace actions
+  ([`389689f`](https://github.com/brsynth/BioBot/commit/389689fe6ce8bcba9cd449edb8d936220f841528))
+
+### Continuous Integration
+
+- Versions rc sur main, versions stables sur stable
+  ([`1d1316e`](https://github.com/brsynth/BioBot/commit/1d1316e6f5edf08c87297dbab8009edbbf14e642))
+
+- **export**: Install IPython, an undeclared labop dependency
+  ([`b53ab9c`](https://github.com/brsynth/BioBot/commit/b53ab9c1f125db8d238f96751787a31e9703368e))
+
+- **export**: Run exported LabOP and PyLabRobot scripts in the real libraries
+  ([`87696c6`](https://github.com/brsynth/BioBot/commit/87696c61765b9a2bfb4fce6a916e9dfc05a5eb71))
+
+### Features
+
+- **export**: Export protocols to LabOP, Autoprotocol, PyLabRobot and Markdown
+  ([`b75ee6c`](https://github.com/brsynth/BioBot/commit/b75ee6c427033ef5a75a4b6ac2710b9d3633f8ad))
+
+- **survey**: Accept an uploaded device script as the attempt's result
+  ([`8345c4b`](https://github.com/brsynth/BioBot/commit/8345c4bccdab6591262829b3c2c7071eaf1a989a))
+
+- **ui**: Confirm destructive actions, explain controls and keep unsent prompts
+  ([`ae866d3`](https://github.com/brsynth/BioBot/commit/ae866d373874902ec2e72ba3e90052403653ad4c))
+
+
 ## v1.7.0 (2026-12-03)
 
 ### Features
