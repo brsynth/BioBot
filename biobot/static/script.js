@@ -687,6 +687,22 @@ function renderChatMessages(messages, target = chatHistoryElem) {
     }
 }
 
+// Preserve a refused prompt through navigation or signing in again in this tab.
+function pendingChatPrompt(chatId, text) {
+  try {
+    const key = `biobot-pending-prompt:${document.body?.dataset.userId || 'session'}:${chatId}`;
+    if (text === undefined) return sessionStorage.getItem(key) || '';
+    if (text) sessionStorage.setItem(key, text);
+    else sessionStorage.removeItem(key);
+  } catch (_) { return ''; }
+}
+function restorePendingChatPrompt(chatId) {
+  if (currentChatId !== chatId) return;
+  const prompt = pendingChatPrompt(chatId);
+  const input = document.getElementById('user-input');
+  if (prompt && input && !input.value) input.value = prompt;
+}
+
 async function resumeChatRun(chat) {
   if (chatJobs.has(chat.chat_id)) return;
   const view = document.createElement("div"); view.className = "chat-session-view";
@@ -741,6 +757,7 @@ async function loadChatHistory(chatId) {
   if (job) {
     chatHistoryElem.appendChild(job.view);
     await window.workspace?.restoreChat(chatId, job.device);
+    restorePendingChatPrompt(chatId);
     return;
   }
 
@@ -759,6 +776,7 @@ async function loadChatHistory(chatId) {
     if (currentChatId !== chatId || loadVersion !== chatLoadVersion) return;
     renderChatMessages(messages);
     await window.workspace?.restoreChat(chatId);
+    restorePendingChatPrompt(chatId);
   } catch (e) {
     alert(e.message);
   }
@@ -775,6 +793,7 @@ function setTrashView(show) {
 }
 
 async function trashChat(chatId, row) {
+  if (!confirm('Move this conversation and its private deck to Trash? You can restore them from Trash.')) return;
   row?.remove();
   try {
     const response = await fetch(`/chat/${chatId}`, { method: "DELETE" });
@@ -1084,6 +1103,7 @@ async function sendMessage(edit = {}) {
   // User just sent a message — re-enable auto-scroll
   autoScrollEnabled = true;
 
+  if (!edit.resume) pendingChatPrompt(chatId, message);
   const userDiv = edit.resume ? null : edit.messageId ? edit.div : addReply(message, "user");
   if (edit.resume) { /* The saved prompt is already in this view. */ }
   else if (!edit.messageId) {
@@ -1124,6 +1144,7 @@ async function sendMessage(edit = {}) {
       if (thinkingElem) thinkingElem.remove();
 
       job.status = "error";
+      if (currentChatId === chatId) restorePendingChatPrompt(chatId);
       const errorData = await res.json().catch(() => ({ error: "Session expired" }));
       const botDiv = addReply("", "bot");
       appendChunkToBotMessage(botDiv, errorData.error || "Your session has expired. Redirecting to login...");
@@ -1138,6 +1159,7 @@ async function sendMessage(edit = {}) {
       const error = await res.json().catch(() => ({}));
       throw new Error(error.error || "Unable to send your prompt.");
     }
+    pendingChatPrompt(chatId, '');
     const messageId = Number(res.headers.get("X-User-Message-Id"));
     job.runId = res.headers.get("X-Chat-Run-Id");
     markStarted(job.runId);
@@ -1255,6 +1277,7 @@ async function sendMessage(edit = {}) {
 
     const errorDiv = addReply("", "bot");
     appendChunkToBotMessage(errorDiv, "Error: " + err.message);
+    if (currentChatId === chatId) restorePendingChatPrompt(chatId);
     console.error(err);
   } finally {
     markStarted(null);

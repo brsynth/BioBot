@@ -592,3 +592,8 @@ body:not(.landing) .device-bubbles {display:none}
 .workspace-app .anim-tip-overlay.anim-droplet-stream {display:block;width:0;height:0;transform:none;transition:none}
 .anim-droplet-stream .droplet {position:absolute;width:7px;height:7px;border-radius:50%;opacity:0;box-shadow:0 0 5px #7058bb50}
 .anim-droplet-summary {display:block;flex-basis:100%;font-size:12px;color:var(--text-secondary);margin-top:4px}
+
+.getting-started {margin:10px 0;font-size:12px;line-height:1.55;color:var(--text-secondary);text-align:left}
+.getting-started summary {cursor:pointer;font-weight:600}
+.getting-started ol {padding-left:22px;margin:8px 0}
+.getting-started li {margin:5px 0}

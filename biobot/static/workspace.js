@@ -49,7 +49,7 @@
     for (const action of ["rename", "trash"]) {
       const button = document.getElementById(`deck-name-${action}`);
       button.disabled = !item;
-      const label = action === "rename" ? `Rename ${item?.type || "chat"}` : `Move ${item?.type || "chat"} to Trash`;
+      const label = action === "rename" ? `Rename ${item?.type || "chat"}` : `Move ${item?.type || "chat"}${item?.type === "chat" ? " and its private deck" : ""} to Trash (restorable)`;
       button.title = label; button.setAttribute("aria-label", label);
     }
   }
@@ -93,6 +93,7 @@
     const item = activeItem();
     if (!item) return;
     if (item.type === "chat") {await trashChat(item.id); return;}
+    if (!confirm('Move this saved protocol to Trash? You can restore it from Trash.')) return;
     try {
       await json(`/protocols/${item.id}`, {method:"DELETE"});
       if (libraryProtocol?.id === item.id) await createNewChat({persist:false});
@@ -601,6 +602,7 @@
   window.addEventListener?.("pagehide", () => {rememberDeck(); for (const id of deckSaveTimers.keys()) saveDeck(id);});
   document.getElementById("deck-restore-default-btn")?.addEventListener("click", async () => {
     if (!selectedDevice || isTyping || libraryProtocol || restoringDeck || deviceRequest) return;
+    if (!confirm('Replace this chat’s deck with the shared device default? Your current deck edits will be replaced.')) return;
     const state = await chooseDevice(selectedDevice);  // No template id means the shared device default.
     if (!state) return;
     if (await rememberDeck()) showNotice("Shared default deck restored in this chat.");
