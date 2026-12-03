@@ -8,6 +8,7 @@
   const saveButton = document.getElementById("protocol-save-btn");
   const downloadButton = document.getElementById("protocol-download-btn");
   const actions = document.getElementById("protocol-actions");
+  const exportMenu = document.getElementById("protocol-export");
   const notice = document.getElementById("protocol-notice");
   const exportWarning = new window.ExportWarning();
   const chats = new Map();
@@ -48,7 +49,7 @@
     for (const action of ["rename", "trash"]) {
       const button = document.getElementById(`deck-name-${action}`);
       button.disabled = !item;
-      const label = action === "rename" ? `Rename ${item?.type || "chat"}` : `Move ${item?.type || "chat"} to Trash`;
+      const label = action === "rename" ? `Rename ${item?.type || "chat"}` : `Move ${item?.type || "chat"}${item?.type === "chat" ? " and its private deck" : ""} to Trash (restorable)`;
       button.title = label; button.setAttribute("aria-label", label);
     }
   }
@@ -92,6 +93,7 @@
     const item = activeItem();
     if (!item) return;
     if (item.type === "chat") {await trashChat(item.id); return;}
+    if (!confirm('Move this saved protocol to Trash? You can restore it from Trash.')) return;
     try {
       await json(`/protocols/${item.id}`, {method:"DELETE"});
       if (libraryProtocol?.id === item.id) await createNewChat({persist:false});
@@ -360,6 +362,7 @@
     const protocol = window.getWorkspaceProtocol?.();
     const disabled = !protocol?.code || protocol.pending || protocol.invalid || isTyping;
     copyButton.disabled = disabled; saveButton.disabled = disabled || !!libraryProtocol;
+    for (const button of exportMenu.querySelectorAll("button")) button.disabled = disabled;
     // The code must match the deck: unapplied edits make it stale (Generate enabled, its icons greyed); undoing them restores both.
     downloadButton.disabled = !protocol?.code || isTyping || exportRunning || protocol.invalid
       || (protocol.pending && !protocol.edited) || (exportReady && !protocol.edited);
@@ -421,13 +424,14 @@
         const control = document.createElement("button");
         control.type = "button";
         control.className = action === "Rename" ? "rename-chat-btn" : "delete-chat-btn";
-        control.title = `${action} protocol`;
+        control.title = action === "Remove" ? "Move protocol to Trash (restorable)" : "Rename protocol";
         control.setAttribute("aria-label", control.title);
         control.innerHTML = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${action === "Rename"
           ? '<path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>'
           : '<polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>'}</svg>`;
         control.addEventListener("click", async () => {
           if (action === "Remove") {
+            if (!confirm('Move this saved protocol to Trash? You can restore it from Trash.')) return;
             control.disabled = true;
             try {
               await json(`/protocols/${protocol.id}`, {method: "DELETE"});
@@ -599,6 +603,7 @@
   window.addEventListener?.("pagehide", () => {rememberDeck(); for (const id of deckSaveTimers.keys()) saveDeck(id);});
   document.getElementById("deck-restore-default-btn")?.addEventListener("click", async () => {
     if (!selectedDevice || isTyping || libraryProtocol || restoringDeck || deviceRequest) return;
+    if (!confirm('Replace this chat’s deck with the shared device default? Your current deck edits will be replaced.')) return;
     const state = await chooseDevice(selectedDevice);  // No template id means the shared device default.
     if (!state) return;
     if (await rememberDeck()) showNotice("Shared default deck restored in this chat.");
@@ -826,11 +831,30 @@
   actions.addEventListener("click", event => {
     if (event.target.closest("button")) actions.open = false;
   });
+  // Export to another language: translated on the server from the checked protocol, no LLM.
+  exportMenu.addEventListener("click", async event => {
+    const format = event.target.closest("button")?.dataset.exportFormat;
+    if (!format) return;
+    exportMenu.open = false;
+    try {
+      const response = await fetch("/protocol/export_as", {method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({protocol: window.getWorkspaceProtocol()?.code, format})});
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "Export failed.");
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(new Blob([data.code], {type: {".json": "application/json", ".md": "text/markdown"}[data.ext] || "text/x-python"}));
+      link.download = `${(protocolName || "protocol").replace(/[\\/:*?"<>|]/g, "_")}_${format}${data.ext}`;
+      document.body.appendChild(link); link.click(); link.remove();
+      setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    } catch (error) { showNotice(`Could not export: ${error.message}`); }
+  });
+  exportMenu.addEventListener("keydown", event => { if (event.key === "Escape") exportMenu.open = false; });
   actions.addEventListener("keydown", event => {
     if (event.key === "Escape") actions.open = false;
   });
   document.addEventListener?.("click", event => {
     if (!actions.contains(event.target)) actions.open = false;
+    if (!exportMenu.contains(event.target)) exportMenu.open = false;
   });
   saveButton.addEventListener("click", () => {
     nameInput.value = protocolName;

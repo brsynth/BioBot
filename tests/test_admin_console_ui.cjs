@@ -401,3 +401,23 @@ test('Users tab recharges one user for today without changing the daily limit',a
   assert.equal(users[1].daily_api_limit,0.5);
   assert.match(w.text(w.get('admin-users').children[1]),/0.75 remaining today/);
 });
+
+test('uploaded survey scripts show their provenance and hide attachment storage fields',async()=>{
+  const w=setup({survey:{questions:[],users:[{id:2,first_name:'Participant',answers:[],
+    submissions:[{id:12,version:1,task_id:'task',submitted_at:'2026-12-03T12:00:00Z',
+      task_text:'Transfer water',has_script:true,answers:{protocol_run:'upload:abc',
+        protocol_upload:'encrypted:private-attachment',uploaded_run:'upload:abc'}}]}]}});
+  const originalFetch=w.context.fetch;
+  w.context.fetch=async(url,options)=>url==='/admin/survey/2/run?submission=12'
+    ? {ok:true,json:async()=>({code:'print("Uploaded script")',protocol:null,generated_at:null,format:'uploaded text'})}
+    : originalFetch(url,options);
+  w.context.window.adminConsole.selectTab('survey');await tick();
+  const find=node=>node.tagName==='button'&&node.textContent==='View linked script' ? node
+    : node.children.map(find).find(Boolean);
+  assert.match(w.text(w.get('admin-survey')),/Participant-uploaded script/);
+  assert.doesNotMatch(w.text(w.get('admin-survey')),/encrypted:private-attachment|uploaded_run|protocol_upload/);
+  await find(w.get('admin-survey')).events.click();
+  assert.match(w.text(w.get('admin-survey')),/Uploaded script/);
+  assert.match(w.text(w.get('admin-survey')),/generation date unverified/);
+  assert.doesNotMatch(w.text(w.get('admin-survey')),/Protocol definition|1970/);
+});
