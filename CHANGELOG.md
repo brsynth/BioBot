@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v1.7.0 (2026-12-03)
+
+### Features
+
+- **header**: Keep account buttons always visible
+  ([`47bc4c5`](https://github.com/brsynth/BioBot/commit/47bc4c5fe93f81010053baa073016d51b272adb8))
+
+
 ## v1.6.0 (2026-12-02)
 
 ### Bug Fixes
