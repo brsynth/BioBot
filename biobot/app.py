@@ -322,6 +322,9 @@ def login():
             flash("Incorrect email or password.", "error")
             return redirect("/login")
 
+    if session.get('user'):
+        nxt = request.args.get('next', '')
+        return redirect(nxt if nxt.startswith('/') and not nxt.startswith('//') else '/')
     return render_template("login.html")
 
 
@@ -591,7 +594,7 @@ def admin_survey_run(user_id):
         if not row:
             return jsonify({'error':'No linked device script.'}), 404
         response = jsonify({'protocol':decrypt_message(row['protocol']),'code':decrypt_message(row['code']),
-            'format':row['format'],'generated_at':row['generated_at'].isoformat(),'chat_id':row['chat_id']})
+            'format':row['format'],'generated_at':row['generated_at'].isoformat() if row['generated_at'] else None,'chat_id':row['chat_id']})
         response.headers['Cache-Control'] = 'no-store'
         return response
     finally:
@@ -864,7 +867,7 @@ def _survey_runs(conn, user_id, assigned_at):
 @app.route("/survey/<kind>", methods=["GET", "POST"])
 def survey(kind='student'):
     """One task-based questionnaire for every authenticated user."""
-    from surveys import incomplete, page_answers, GENERATED
+    from surveys import incomplete, page_answers, GENERATED, script_attachment, UPLOAD_LIMIT
     from survey_tasks import lock_user, assign, submit, TaskUnavailable
     if kind not in ('student','regular'):
         return 'Survey not found', 404
@@ -893,6 +896,20 @@ def survey(kind='student'):
         runs = _survey_runs(conn,user_id,task['assigned_at'])
         rows = fetchall_dict(conn, "SELECT question_id, answer FROM survey_responses WHERE user_id=%s AND survey_kind=%s", (user_id,kind))
         answers = {r["question_id"]: r["answer"] or "" for r in rows}
+        # Attachments stay scoped to the current account/task in survey_responses.
+        attachment = json.loads(decrypt_message(answers['protocol_upload'])) if answers.get('protocol_upload') else None
+        upload_error = None
+        if request.method == 'POST' and request.files.get('protocol_file') and request.form.get('attempt_outcome') == GENERATED:
+            uploaded = request.files['protocol_file']
+            try:
+                identifier, payload = script_attachment(uploaded.filename, uploaded.read(UPLOAD_LIMIT + 1))
+                attachment = json.loads(payload)
+                answers['protocol_upload'] = encrypt_message(payload)
+                answers['uploaded_run'] = identifier
+            except ValueError as error:
+                upload_error = str(error)
+        if attachment and answers.get('uploaded_run'):
+            runs[answers['uploaded_run']] = 'Uploaded file: ' + attachment['name']
         reachable = next((p for p in range(1, len(pages) + 1) if incomplete(pages[p-1], answers)), len(pages) + 1)
         show_done = request.method == 'GET' and task['submitted_at'] and reachable > len(pages) and 'page' not in request.args
         if request.args.get("done") or show_done:
@@ -908,23 +925,36 @@ def survey(kind='student'):
             return redirect(f"{base}?page={reachable}")
         if request.method == "POST":
             sent = {q["id"]: "; ".join(request.form.getlist(q["id"])).strip() for q in pages[page - 1]["questions"]}
+            if page == 1 and attachment and request.files.get('protocol_file') and not upload_error and sent.get('attempt_outcome') == GENERATED:
+                sent['protocol_run'] = answers['uploaded_run']
             values, errors = page_answers(pages[page-1],sent,answers,runs)
+            if upload_error:
+                flash(upload_error, 'error')
+                errors.append(upload_error)
+            if page == 1:
+                values['protocol_upload'] = answers.get('protocol_upload', '') if sent.get('attempt_outcome') == GENERATED else ''
+                values['uploaded_run'] = answers.get('uploaded_run', '') if sent.get('attempt_outcome') == GENERATED else ''
             updated_answers = {**answers,**values}
-            for q in pages[page - 1]["questions"]:
+            for question_id, answer in values.items():
                 execute(conn, """INSERT INTO survey_responses (user_id, survey_kind, question_id, answer) VALUES (%s, %s, %s, %s)
                                  ON CONFLICT (user_id, survey_kind, question_id) DO UPDATE SET answer = EXCLUDED.answer, updated_at = NOW()""",
-                        (user_id, kind, q["id"], values[q['id']]))
+                        (user_id, kind, question_id, answer))
             if page == len(pages) and request.form.get('go') != 'back' and not any(
                     incomplete(p, updated_answers) for p in pages) and not errors:
                 from survey_results import record_submission
                 run = None
                 if updated_answers.get('attempt_outcome') == GENERATED:
-                    run = fetchone_dict(conn,'''SELECT * FROM protocol_exports
-                        WHERE user_id=%s AND protocol_hash=%s AND finished >= %s''',
-                        (user_id,updated_answers.get('protocol_run'),task['assigned_at']))
+                    if attachment and updated_answers.get('protocol_run') == answers.get('uploaded_run'):
+                        # Upload provenance remains explicit; no generation time is invented.
+                        run = {'protocol_hash': answers['uploaded_run'], 'format': 'uploaded text',
+                               'code': encrypt_message(attachment['code'])}
+                    else:
+                        run = fetchone_dict(conn,'''SELECT * FROM protocol_exports
+                            WHERE user_id=%s AND protocol_hash=%s AND finished >= %s''',
+                            (user_id,updated_answers.get('protocol_run'),task['assigned_at']))
                     if not run:
                         conn.commit()
-                        flash('Select a device script generated in your own account after this task was assigned, or report an unsuccessful attempt.','error')
+                        flash('Select a generated device script or upload your downloaded script file.','error')
                         return redirect(f'{base}?page=1')
                 record_submission(conn, user_id, kind, run)
                 submit(conn, task, updated_answers, run)
@@ -932,7 +962,7 @@ def survey(kind='student'):
             if request.form.get("go") == "back":
                 return redirect(f"{base}?page={max(1,page - 1)}")
             if incomplete(pages[page-1], updated_answers) or errors:
-                flash('Please answer every required question using the available choices. Select a script from your own account when applicable.', 'error')
+                flash('Please answer every required question using the available choices. Select a generated script or upload your downloaded script when applicable.', 'error')
                 return redirect(f"{base}?page={page}")
             return redirect(f"{base}?page={page + 1}" if page < len(pages) else f"{base}?done=1")
         conn.commit()

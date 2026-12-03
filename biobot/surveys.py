@@ -35,3 +35,24 @@ def page_answers(page, sent, previous, runs):
             answer = ''
         values[key] = answer
     return values, errors
+
+
+UPLOAD_LIMIT = 256 * 1024
+
+
+def script_attachment(filename, data):
+    """Keep uploaded scripts as inert text; never execute them or trust a client run id."""
+    import hashlib
+    import json
+    from pathlib import PurePosixPath
+    if not data or len(data) > UPLOAD_LIMIT:
+        raise ValueError('Choose a non-empty script file of at most 256 KB.')
+    try:
+        code = data.decode('utf-8-sig')
+    except UnicodeDecodeError:
+        raise ValueError('Choose a UTF-8 text script, not a binary file.') from None
+    if not code.strip() or any(ord(char) < 32 and char not in '\n\r\t' for char in code):
+        raise ValueError('Choose a non-empty text script, not a binary file.')
+    name = PurePosixPath(filename.replace('\\', '/')).name[:160] or 'script.txt'
+    identifier = 'upload:' + hashlib.sha256(data).hexdigest()
+    return identifier, json.dumps({'name': name, 'code': code}, ensure_ascii=False)

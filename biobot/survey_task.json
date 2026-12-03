@@ -7,7 +7,7 @@
       "questions": [
         {"id":"task_request","type":"text","text":"Explain the expected result of your assigned task in your own words. Include the final volume per destination and the total volume used from each source."},
         {"id":"attempt_outcome","type":"choice","text":"What happened during your attempt?","options":["Generated a device script","Tried, but could not generate a device script"]},
-        {"id":"protocol_run","type":"protocol_run","text":"Select the script you generated in your own BioBot account.","unless":{"attempt_outcome":"Tried, but could not generate a device script"}}
+        {"id":"protocol_run","type":"protocol_run","text":"Select your generated script or upload the downloaded file.","unless":{"attempt_outcome":"Tried, but could not generate a device script"}}
       ]
     },
     {
