@@ -329,10 +329,7 @@
 .workspace-app .sidebar.collapsed .history-toolbar .new-chat-btn {display:none}
 .container:has(> .deck-panel:not(.hidden)):has(.sidebar.collapsed) > .app-left {flex-basis:calc(56px + clamp(300px,26vw,360px))}
 .account-menu {position:relative; flex-shrink:0; margin-left:auto; display:flex; flex-direction:row-reverse; align-items:center; gap:8px}
-.account-menu > summary {list-style:none; cursor:pointer; display:flex; align-items:center; justify-content:center; gap:8px; min-width:38px; height:38px; padding:0 10px; box-sizing:border-box; border-radius:19px; color:var(--accent); background:var(--protocol-soft)}
-.account-menu > summary > svg {flex:none}
-.account-username {max-width:min(180px,25vw); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:13px; font-weight:500}
-.account-menu > summary::-webkit-details-marker {display:none}
+.account-username {color:var(--text-secondary); max-width:min(180px,25vw); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:13px; font-weight:500}
 .account-menu-content {display:flex; flex-direction:row; align-items:center; gap:6px; white-space:nowrap}
 /* Right to left from the account icon: log out, settings, appearance. */
 .account-menu-content .appearance-control {order:1}
@@ -477,7 +474,7 @@ body.workspace-app.floating-chat-workspace:has(.sidebar.collapsed) > .container 
 .admin-request span {flex:1}
 .admin-status {font-size:13px; color:var(--text-secondary)}
 /* Pending admin requests, on the account and admin icons. */
-.account-menu > summary,#admin-btn {position:relative}
+#admin-btn {position:relative}
 .count-badge {position:absolute; top:-3px; right:-3px; min-width:16px; height:16px; padding:0 4px; box-sizing:border-box; border-radius:8px; background:#d65e63; color:#fff; font:700 10px/16px var(--font-sans); text-align:center}
 .count-badge[hidden] {display:none}
 .admin-heading {margin:14px 0 6px; font-size:14px; color:var(--text-primary)}
