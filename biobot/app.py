@@ -2537,7 +2537,7 @@ def export_protocol():
 
 @app.route("/protocol/export_as", methods=["POST"])
 def export_protocol_as():
-    """The protocol in another lab-automation language (pythonLab), translated without an LLM."""
+    """The protocol in another lab-automation format (exporters.FORMATS), translated without an LLM."""
     import exporters, protocol_lang
     if not session.get("user"):
         return jsonify({"error": "Not logged in"}), 403

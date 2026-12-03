@@ -839,7 +839,7 @@
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "Export failed.");
       const link = document.createElement("a");
-      link.href = URL.createObjectURL(new Blob([data.code], {type: "text/x-python"}));
+      link.href = URL.createObjectURL(new Blob([data.code], {type: {".json": "application/json", ".md": "text/markdown"}[data.ext] || "text/x-python"}));
       link.download = `${(protocolName || "protocol").replace(/[\\/:*?"<>|]/g, "_")}_${format}${data.ext}`;
       document.body.appendChild(link); link.click(); link.remove();
       setTimeout(() => URL.revokeObjectURL(link.href), 1000);

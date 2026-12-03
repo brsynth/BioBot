@@ -81,9 +81,20 @@ working volume, dead volume) and the LLM must declare every documented limit.
 
 ## Export to other languages
 
-The **Export** menu writes the checked protocol in pythonLab (`biobot/exporters.py`, via
-`/protocol/export_as`), deterministically and without an LLM. The program keeps its structure: loops stay
-`for` loops, parameters stay variables and formulas stay expressions; wells keep BioBot's notation.
+The **Export** menu writes the checked protocol in another format (`biobot/exporters.py`, via
+`/protocol/export_as`), deterministically and without an LLM:
+
+| Format | Output | Program |
+|---|---|---|
+| pythonLab | Python process | as written: loops, parameters and formulas kept |
+| LabOP | Python script that writes the LabOP protocol (RDF) | unrolled |
+| Autoprotocol | JSON | unrolled; operations without an Autoprotocol instruction become `x_` operations |
+| PyLabRobot | async Python script | unrolled; tips picked as BioBot plays them |
+| Markdown | readable protocol | as written |
+
+Documented device constraints exist in none of these formats: they are written as comments or notes.
+Operations a format has no instruction for (`wait`, `move`, `device_op`…) are kept as comments (LabOP),
+`x_` operations (Autoprotocol) or `device_op` calls to implement (PyLabRobot).
 
 ## Workflow
 
