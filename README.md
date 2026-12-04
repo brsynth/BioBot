@@ -145,6 +145,8 @@ failed catalog lookup leaves selections unchanged. The price comparison uses
 Standard token rates, rather than estimating total workload or tool costs.
 
 ### Device workspaces
+
+An empty deck is completed during protocol preparation. For demos or requests to choose the setup, BioBot selects documented compatible labware and states its defaults. If an indispensable physical setup fact cannot be inferred or defaulted, the chat asks a concise setup question. Missing labware is not presented as a failed protocol file, and a requested experiment cannot be accepted as an empty program with its steps stored only in parameters or comments. Physical constraints still apply.
 - **Any programmable biology instrument.** Device discovery covers sample preparation, imaging, measurement, thermal control, cultivation, separation, fabrication and robotic manipulation; these are examples, not a fixed device list. Specify the manufacturer and physical model.
 - **Local data first.** Existing database layouts reopen without regeneration. New layouts use the selected device's local reference documents first, then search online when those references do not establish its geometry.
 - **Documented geometry.** New workspaces use one coordinate-based representation for any physical context discovered from references, with proportional positions, sizes and shapes; no fixed list of contexts or device templates is used. Previously saved layout formats remain readable. Sources and uncertainties appear below the view. Missing geometry stays explicitly unavailable instead of showing invented hardware.
