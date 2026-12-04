@@ -2853,8 +2853,9 @@ def _invalidate_rag_cache(platform):
 # The schema is initialized by init_db.py before the web server starts.
 # Without a deployment key, the first authenticated device-list request starts it.
 if os.environ.get("BIOBOT_TEST_DB") != "1":
-    from device_catalog import start_catalog
+    from device_catalog import start_catalog, start_daily_update
     start_catalog()
+    start_daily_update()
     from model_settings import start_daily_refresh
     start_daily_refresh(lambda: get_api_key(required=False))
 

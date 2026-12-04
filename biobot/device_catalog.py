@@ -240,6 +240,27 @@ def _finish_reset(api_key):
         conn.close()
 
 
+def start_daily_update():
+    """Discover liquid handlers daily; recheck existing profiles every 30 days."""
+    from datetime import timedelta
+    from daily_tasks import start_daily_task
+    from admin_console import update_device_database
+
+    def recheck(key):
+        update_device_database(None, key, liquid_handlers_only=True)
+
+    def discover(key):
+        update_device_database(None, key, liquid_handlers_only=True, recheck_existing=False)
+
+    def key():
+        return (get_api_key(required=False)
+                if os.environ.get('BIOBOT_CATALOG_ENABLED', '1') != '0' else None)
+
+    # Reuse the former daily recheck timestamp when extending its interval.
+    start_daily_task('liquid-handler-catalog', recheck, key, every=timedelta(days=30))
+    start_daily_task('liquid-handler-discovery', discover, key)
+
+
 def start_catalog(api_key=None, force=False):
     """Start once a deployment or signed-in user key is available; never persist keys."""
     key = api_key or get_api_key(required=False)
