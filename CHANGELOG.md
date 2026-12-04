@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v1.8.0-rc.2 (2026-12-04)
+
+### Features
+
+- Schedule daily discovery and monthly device profile updates
+  ([`b6f64b8`](https://github.com/brsynth/BioBot/commit/b6f64b8ea3e28f5d1792daa9bcd9adece0ce337b))
+
+
 ## v1.8.0-rc.1 (2026-12-03)
 
 ### Bug Fixes
