@@ -63,6 +63,7 @@ RULES:
 - Conversion direction is: entered value MULTIPLIED BY factor = value in the reference unit. A unit k times larger than the reference unit has factor k, never 1/k.
 - Encode known numeric bounds and relationships in "constraints". "left" is a numeric question ID; "right" is another numeric question ID or a JSON number for a known constant. Operators: lt, lte, gt, gte, eq. Emit all applicable constraints, including bounds from already provided parameters, and a helpful message explaining how to fix each conflict. Never invent limits. Use an empty array if no numeric constraint is known. These are data, never expressions or code.
 - Select a suitable documented software/API interface by default; ask about it only when the request indicates a real ambiguity that prevents generation.
+- An empty deck does not make the protocol infeasible. For a demo or when choices are delegated, let generation select compatible documented labware and explicitly state its defaults. Otherwise ask about indispensable physical labware facts only when they cannot be inferred or reasonably defaulted. Never ask the user to provide internal hardware identifiers or bind BioBot definitions.
 - "type": "single" = user picks ONE option (radio buttons).
 - "type": "multiple" = user picks ONE OR MORE (checkboxes).
 - "allow_other": true = adds a text field for custom answers.

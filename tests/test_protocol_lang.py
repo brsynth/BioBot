@@ -177,6 +177,29 @@ class CheckTests(unittest.TestCase):
                          "1 transfer(s) differ, first at #2: script 1:A2 → 1:A3, 9 µL, protocol 1:A2 → 1:A3, 10 µL")
         self.assertIn("makes 1 transfers, the protocol 2", lang.movement_difference([a], [a, b]))
 
+    def test_end_state_resolves_unique_deck_positions_including_well_ranges(self):
+        self.assertEqual(lang.end_state_mismatches(DILUTION, [
+            {'at': '1:B1..B5', 'volume_ul': 100},
+            {'at': '1:B6', 'volume_ul': 200},
+            {'at': '2:A1', 'volume_ul': 9500},
+        ]), [])
+        self.assertEqual(lang.end_state_mismatches(DILUTION, [{'at': '1:B6', 'volume_ul': 100}]),
+                         ['plate:B6 ends with 200 µL, expected 100 µL.'])
+
+    def test_end_state_position_resolution_keeps_bounds_and_unknown_checks(self):
+        self.assertEqual(lang.end_state_mismatches(DILUTION, [{'at': '1:I1', 'volume_ul': 0}]),
+                         ['Well I1 does not exist in plate.'])
+        self.assertEqual(lang.end_state_mismatches(DILUTION, [{'at': '999:A1', 'volume_ul': 0}]),
+                         ['Unknown labware in 999:A1.'])
+        protocol = variant()
+        protocol['labware'].append({'id': 'other', 'position': '1', 'rows': 8, 'columns': 12})
+        self.assertEqual(lang.end_state_mismatches(protocol, [{'at': '1:A1', 'volume_ul': 0}]),
+                         ['Unknown labware in 1:A1.'])
+
+    def test_protocol_instructions_still_require_declared_labware_ids(self):
+        with self.assertRaisesRegex(lang.ProtocolError, 'Unknown labware in 1:A1'):
+            lang.expand(variant(program=[{'transfer': {'from': 'res:A1', 'to': '1:A1', 'volume': 50}}]))
+
     def test_end_state_comparison(self):
         self.assertEqual(lang.end_state_mismatches(DILUTION, [{"at": "plate:B1..B5", "volume_ul": 100}]), [])
         self.assertEqual(lang.end_state_mismatches(DILUTION, [{"at": "plate:B6", "volume_ul": 100}]),
