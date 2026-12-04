@@ -11,6 +11,10 @@ EVERY = timedelta(days=1)
 _log = logging.getLogger(__name__)
 
 
+class TaskDeferred(Exception):
+    """No external work started because a prerequisite is temporarily busy."""
+
+
 def run_daily(name, callback, get_key, every=EVERY):
     """Run at most once per interval across workers/restarts; return the next delay.
 
@@ -30,14 +34,32 @@ def run_daily(name, callback, get_key, every=EVERY):
             previous = _read(cursor, setting) or {}
             now = datetime.now(timezone.utc)
             attempted = previous.get('attempted_at')
-            if attempted:
-                remaining = (datetime.fromisoformat(attempted) + every - now).total_seconds()
+            retry_at = previous.get('retry_at')
+            if attempted or retry_at:
+                due = datetime.fromisoformat(retry_at) if retry_at else datetime.fromisoformat(attempted) + every
+                remaining = (due - now).total_seconds()
                 if remaining > 0:
                     return remaining
             _write(cursor, setting, {'attempted_at': now.isoformat()})
     finally:
         conn.close()
-    callback(key)
+    try:
+        callback(key)
+    except TaskDeferred as error:
+        # A lock conflict is not a paid attempt. Keep the claim but shorten its
+        # next interval to a day, persisting the deferral across server restarts.
+        retry_at = datetime.now(timezone.utc) + EVERY
+        conn = get_db_connection()
+        try:
+            with conn, conn.cursor() as cursor:
+                cursor.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", ('daily:' + name,))
+                current = _read(cursor, setting) or {}
+                if current.get('attempted_at') == now.isoformat():
+                    _write(cursor, setting, {**current, 'retry_at': retry_at.isoformat()})
+        finally:
+            conn.close()
+        _log.info('Scheduled task %s deferred: %s; next check in 24 hours', name, error)
+        return EVERY.total_seconds()
     return every.total_seconds()
 
 

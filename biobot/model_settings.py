@@ -13,7 +13,7 @@ ROLES = {
     "main": ("Main model", "gpt-5.6-sol",
              "Protocol generation, deck binding, device layouts and compatible-item lists"),
     "light": ("Light model", "gpt-4o-mini", "Classification, quick checks and general hardware lists"),
-    "documentation": ("Documentation model", "gpt-6.2-sol", "Finding official device documentation"),
+    "documentation": ("Documentation model", "gpt-6-luna", "Finding official device documentation"),
 }
 UPDATE_MODES = {"off", "cheaper", "always"}
 MODEL_CLASSES = {"sol", "mini", "nano", "terra", "luna", "astra", "pro"}

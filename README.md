@@ -106,7 +106,7 @@ Device discovery progress is available with `docker compose logs -f biobot`: sea
 
 With an installation API key configured, BioBot searches for additional liquid-handler models every 24 hours and rechecks existing liquid-handler profiles every 30 days. Daily discovery does not queue existing profiles for rechecks. Other biology instruments are not queued for automatic rechecks. Each discovery pass targets an additional `BIOBOT_CATALOG_INITIAL_LIMIT` ready liquid handlers (default 50; `0` searches until no more are found). `BIOBOT_CATALOG_ENABLED=0` disables automatic device updates as well as the initial automatic build.
 
-The OpenAI models and prices catalog refreshes every 24 hours. There are no hourly checks or hourly retries. All schedules persist attempt times in PostgreSQL to avoid duplicate runs across server workers and restarts; a failed or busy automatic attempt waits until its next scheduled interval (24 hours for discovery and prices, 30 days for profile rechecks). A schedule without a configured key waits until its next scheduled wake-up. Manual administrator updates remain available. These background updates use the installation key and can consume LLM tokens and web-search fees.
+The OpenAI models and prices catalog refreshes every 24 hours. There are no hourly checks or hourly retries. All schedules persist attempt times in PostgreSQL to avoid duplicate runs across server workers and restarts; a failed automatic attempt waits until its next scheduled interval (24 hours for discovery and prices, 30 days for profile rechecks). Device updates blocked by active discovery or editing are deferred for 24 hours without counting as a completed monthly update. A schedule without a configured key waits until its next scheduled wake-up. Manual administrator updates remain available. These background updates use the installation key and can consume LLM tokens and web-search fees.
 
 ### Administration
 Set `BIOBOT_ADMINS` to the server owners' comma-separated email addresses, then use the shield button in the account menu to open the dedicated `/admin` workspace. Its interface is separate from protocol chat, with Users and Devices sections. The User/Admin switch returns to the regular workspace. Approved administrators also have access.
@@ -126,7 +126,7 @@ From the command line, grant access to an existing account with `./grant-admin.s
 ### Model settings
 
 In **Administration → Models**, select the model for each task. The Documentation
-model defaults to `gpt-6.2-sol`. Existing explicit administrator selections are
+model defaults to `gpt-6-luna`. Existing explicit administrator selections are
 preserved. Automatic updates are off by default and can be enabled separately for
 Main, Light and Documentation:
 

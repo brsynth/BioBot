@@ -85,6 +85,24 @@ class DailyTasksTests(unittest.TestCase):
                 thread.call_args.kwargs['target']()
         sleep.assert_called_once_with(timedelta(days=30).total_seconds())
 
+    def test_busy_monthly_task_retries_next_day_across_restarts(self):
+        self.callback.side_effect = self.tasks.TaskDeferred('Discovery is running')
+        delay = self.tasks.run_daily('profiles', self.callback, self.key, every=timedelta(days=30))
+        self.assertEqual(delay, 86400)
+        self.assertIn('retry_at', self.state['daily_task:profiles'])
+        self.callback.reset_mock()
+        delay = self.tasks.run_daily('profiles', self.callback, self.key, every=timedelta(days=30))
+        self.assertGreater(delay, 86390)
+        self.assertLessEqual(delay, 86400)
+        self.callback.assert_not_called()
+        self.state['daily_task:profiles']['retry_at'] = (
+            datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()
+        self.callback.side_effect = None
+        self.assertEqual(self.tasks.run_daily('profiles', self.callback, self.key, every=timedelta(days=30)),
+                         timedelta(days=30).total_seconds())
+        self.callback.assert_called_once()
+        self.assertNotIn('retry_at', self.state['daily_task:profiles'])
+
     def test_no_key_or_another_worker_claim_does_not_run_or_record_work(self):
         self.key.return_value = None
         self.assertEqual(self.run_task(), 86400)
