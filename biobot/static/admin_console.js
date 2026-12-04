@@ -420,7 +420,8 @@
   }
   function renderDevices() {renderDeviceCards();}
   async function refreshDevices({quiet = false} = {}) {
-    const rows = await api('/admin/devices');
+    const [rows, state] = await Promise.all([api('/admin/devices'), api('/devices/catalog')]);
+    renderCatalogProgress(state);
     if (quiet && JSON.stringify(rows) === JSON.stringify(deviceRows)) return;
     deviceRows = rows;
     const count = document.getElementById('admin-count-devices');
@@ -438,11 +439,19 @@
   function disableCatalogActions(disabled) {for (const button of [...resetButtons, ...updateButtons]) button.disabled = disabled;}
   async function refreshCatalogViews() {await refreshDevices();}
   let rebuildTimer;
+  function renderCatalogProgress(state) {
+      const counts = state.counts || {};
+      document.getElementById('admin-catalog-progress').textContent = `Device database ${state.status}: ${counts.ready || 0} ready · ${counts.discovered || 0} identified, awaiting documentation · ${state.updating || 0} checking online · ${(counts.queued || 0) + (counts.building || 0)} being prepared · ${(counts.failed || 0) + (state.update_errors || 0)} need retry.`;
+      const history = state.history || {};
+      const discovery = history['liquid-handler-discovery'] || {};
+      const update = history['liquid-handler-catalog'] || {};
+      const date = value => value ? new Date(value).toLocaleString() : 'never recorded';
+      document.getElementById('admin-catalog-progress').textContent += ` Last discovery attempt: ${date(discovery.attempted_at)}. Last discovery completed: ${date(discovery.completed_at)}. Last profile update attempt: ${date(update.attempted_at)}.`;
+  }
   async function followDatabaseRebuild() {
     try {
       const state = await api('/devices/catalog');
-      const counts = state.counts || {};
-      document.getElementById('admin-catalog-progress').textContent = `Device database ${state.status}: ${counts.ready || 0} ready · ${counts.discovered || 0} identified, awaiting documentation · ${state.updating || 0} checking online · ${(counts.queued || 0) + (counts.building || 0)} being prepared · ${(counts.failed || 0) + (state.update_errors || 0)} need retry.`;
+      renderCatalogProgress(state);
       if (['complete', 'failed'].includes(state.status)) {disableCatalogActions(false); return;}
       rebuildTimer = setTimeout(async () => {
         try {await refreshCatalogViews(); await followDatabaseRebuild();}

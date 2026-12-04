@@ -392,6 +392,35 @@ class CatalogAdminTests(unittest.TestCase):
             self.start_catalog('test-key')
         submit.assert_called_once_with('bootstrap',self.catalog._bootstrap,'test-key')
 
+    def test_manual_update_history_survives_startup_and_postpones_scheduled_work(self):
+        import daily_tasks
+        from datetime import timedelta
+        self.admin.update_device_database(1, 'test-key')
+        before = self.catalog.catalog_status()['history']
+        self.assertEqual(before['liquid-handler-discovery']['source'], 'manual update')
+        self.assertEqual(before['liquid-handler-catalog']['source'], 'manual update')
+        with patch.object(self.catalog, '_submit'):
+            self.start_catalog('test-key')
+        self.assertEqual(self.catalog.catalog_status()['history'], before)
+        callback = Mock()
+        with patch.object(daily_tasks, 'get_db_connection', side_effect=self.connection):
+            daily_tasks.run_daily('liquid-handler-discovery', callback, lambda: 'test-key')
+            daily_tasks.run_daily('liquid-handler-catalog', callback, lambda: 'test-key', every=timedelta(days=30))
+        callback.assert_not_called()
+
+    def test_legacy_completed_catalog_seeds_history_once_from_saved_progress(self):
+        with self.connection() as conn, conn.cursor() as cursor:
+            cursor.execute("DELETE FROM app_settings WHERE key LIKE 'daily_task:liquid-handler-%'")
+            cursor.execute("UPDATE device_catalog_build SET status='complete',discovery_done=TRUE,updated_at=NOW()-INTERVAL '2 days' RETURNING updated_at")
+            previous = cursor.fetchone()[0].isoformat()
+            self.catalog.init_catalog_tables(cursor)
+        history = self.catalog.catalog_status()['history']
+        for record in history.values():
+            self.assertEqual(record['attempted_at'], previous)
+        with self.connection() as conn, conn.cursor() as cursor:
+            self.catalog.init_catalog_tables(cursor)
+        self.assertEqual(self.catalog.catalog_status()['history'], history)
+
     def test_discovery_batch_runs_three_at_a_time_and_preserves_each_billing_user(self):
         import api_budget
         entered,release=threading.Event(),threading.Event()

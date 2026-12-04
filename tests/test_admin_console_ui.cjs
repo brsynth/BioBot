@@ -5,7 +5,7 @@ const vm = require('node:vm');
 const source = fs.readFileSync(`${__dirname}/../biobot/static/admin_console.js`, 'utf8');
 const tick = () => new Promise(setImmediate);
 
-function setup({users = [{id:1,first_name:'First',email:'admin@example.test',admin_status:'approved'}], devices = [], models = null,
+function setup({users = [{id:1,first_name:'First',email:'admin@example.test',admin_status:'approved'}], devices = [], models = null, catalog = {status:'complete', counts:{}},
                 survey = {users:[],questions:[],tracking_started_at:'2026-12-02T12:00:00Z'}} = {}) {
   class Element {
     constructor(tag='div') {this.tagName=tag;this.children=[];this.events={};this.attributes={};this.value='';this.dataset={};this.textContent='';
@@ -33,6 +33,7 @@ function setup({users = [{id:1,first_name:'First',email:'admin@example.test',adm
     fetch:async(url,options)=>{
       calls.push({url,options});
       let data=url==='/admin/users' ? users : state.devices;
+      if(url==='/devices/catalog') data=catalog;
       if(url==='/admin/survey') data=state.survey;
       if(url==='/admin/survey?kind=student') data=state.studentSurvey;
       if(/^\/admin\/survey\/\d+\/run$/.test(url)) data=state.studentRun;
@@ -62,6 +63,20 @@ function setup({users = [{id:1,first_name:'First',email:'admin@example.test',adm
   const text=node=>node.textContent+' '+node.children.map(text).join(' ');
   return {context,get,timers,calls,state,text};
 }
+
+test('Devices shows persisted discovery and update dates when administration opens',async()=>{
+  const {context,get}=setup({catalog:{status:'complete',counts:{ready:3},history:{
+    'liquid-handler-discovery':{attempted_at:'2026-12-03T10:00:00Z',completed_at:'2026-12-03T11:00:00Z'},
+    'liquid-handler-catalog':{attempted_at:'2026-12-01T10:00:00Z'}
+  }}});
+  await context.window.adminConsole.open();
+  const progress=get('admin-catalog-progress').textContent;
+  assert.match(progress,/3 ready/);
+  assert.match(progress,/Last discovery attempt:/);
+  assert.match(progress,/Last discovery completed:/);
+  assert.match(progress,/Last profile update attempt:/);
+  assert.doesNotMatch(progress,/never recorded/);
+});
 
 test('Survey tab loads per-user milestones and answers on demand and filters by identity',async()=>{
   const stamp='2026-12-02T12:34:56+00:00';

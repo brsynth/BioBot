@@ -13,6 +13,7 @@ sys.path.insert(0, str(ROOT / 'biobot'))
 class DailyCatalogUpdateTests(unittest.TestCase):
     def setUp(self):
         self.conn, self.cursor, self.start = MagicMock(), MagicMock(), Mock()
+        self.record_attempt = Mock()
         self.conn.cursor.return_value.__enter__.return_value = self.cursor
         self.cursor.fetchone.return_value = {'locked': True}
         self.cursor.fetchall.return_value = [
@@ -29,6 +30,7 @@ class DailyCatalogUpdateTests(unittest.TestCase):
             'psycopg2.extras': types.SimpleNamespace(Json=lambda value: value, RealDictCursor=object),
             'werkzeug.security': types.SimpleNamespace(generate_password_hash=Mock()),
             'device_catalog': types.SimpleNamespace(start_catalog=self.start),
+            'daily_tasks': types.SimpleNamespace(record_attempt=self.record_attempt),
         })
         self.modules.start()
         self.addCleanup(self.modules.stop)
@@ -50,10 +52,14 @@ class DailyCatalogUpdateTests(unittest.TestCase):
         audit = next(call for call in self.cursor.execute.call_args_list if 'INSERT INTO admin_audit' in call.args[0])
         self.assertIsNone(audit.args[1][0])
         self.assertIn('liquid_handlers_only', audit.args[1][3])
+        self.assertEqual([call.args[1] for call in self.record_attempt.call_args_list],
+                         ['liquid-handler-discovery', 'liquid-handler-catalog'])
 
     def test_manual_update_still_queues_all_instruments(self):
         self.assertEqual(self.admin.update_device_database(1, 'test-only'), 3)
         self.assertEqual(self.queued_keys(), ['pipettor', 'imager', 'candidate'])
+        self.record_attempt.assert_any_call(self.cursor, 'liquid-handler-discovery', source='manual update')
+        self.record_attempt.assert_any_call(self.cursor, 'liquid-handler-catalog', source='manual update')
 
     def test_daily_discovery_never_queues_existing_profiles_for_rechecks(self):
         with patch.dict('os.environ', {'BIOBOT_CATALOG_INITIAL_LIMIT': '5'}):
@@ -68,6 +74,7 @@ class DailyCatalogUpdateTests(unittest.TestCase):
         audit = next(call for call in self.cursor.execute.call_args_list if 'INSERT INTO admin_audit' in call.args[0])
         self.assertNotIn('online_checks', audit.args[1][3])
         self.start.assert_called_once_with('test-only', force=True)
+        self.record_attempt.assert_called_once_with(self.cursor, 'liquid-handler-discovery', source='scheduled update')
 
     def test_empty_liquid_handler_catalog_can_start_fresh_discovery(self):
         self.cursor.fetchall.return_value = []
