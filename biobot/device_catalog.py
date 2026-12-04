@@ -243,14 +243,20 @@ def _finish_reset(api_key):
 def start_daily_update():
     """Discover liquid handlers daily; recheck existing profiles every 30 days."""
     from datetime import timedelta
-    from daily_tasks import start_daily_task
-    from admin_console import update_device_database
+    from daily_tasks import start_daily_task, TaskDeferred
+    from admin_console import update_device_database, Busy
+
+    def update(key, **options):
+        try:
+            update_device_database(None, key, liquid_handlers_only=True, **options)
+        except Busy as error:
+            raise TaskDeferred(str(error)) from error
 
     def recheck(key):
-        update_device_database(None, key, liquid_handlers_only=True)
+        update(key)
 
     def discover(key):
-        update_device_database(None, key, liquid_handlers_only=True, recheck_existing=False)
+        update(key, recheck_existing=False)
 
     def key():
         return (get_api_key(required=False)
