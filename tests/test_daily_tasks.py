@@ -1,0 +1,112 @@
+"""Daily scheduling never polls hourly or repeats paid work after a restart."""
+import copy
+import importlib.util
+from pathlib import Path
+import sys
+import types
+import unittest
+from datetime import datetime, timedelta, timezone
+from unittest.mock import MagicMock, Mock, patch
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class DailyTasksTests(unittest.TestCase):
+    def setUp(self):
+        self.state = {}
+        self.conn, self.cursor = MagicMock(), MagicMock()
+        self.conn.cursor.return_value.__enter__.return_value = self.cursor
+        self.cursor.fetchone.return_value = [True]
+        spec = importlib.util.spec_from_file_location('tested_daily_tasks', ROOT / 'biobot/daily_tasks.py')
+        self.tasks = importlib.util.module_from_spec(spec)
+        with patch.dict(sys.modules, {
+            'config': types.SimpleNamespace(get_db_connection=Mock(return_value=self.conn)),
+            'model_settings': types.SimpleNamespace(
+                _read=lambda _, key: copy.deepcopy(self.state.get(key)),
+                _write=lambda _, key, value: self.state.__setitem__(key, copy.deepcopy(value))),
+        }):
+            spec.loader.exec_module(self.tasks)
+        self.callback = Mock()
+        self.key = Mock(return_value='test-only')
+
+    def run_task(self, name='prices'):
+        return self.tasks.run_daily(name, self.callback, self.key)
+
+    def test_persisted_claim_prevents_duplicate_workers_and_restart_runs(self):
+        self.assertEqual(self.run_task(), 86400)
+        self.callback.assert_called_once_with('test-only')
+        self.callback.reset_mock()
+        delay = self.run_task()
+        self.assertGreater(delay, 86390)
+        self.callback.assert_not_called()
+        self.state['daily_task:prices']['attempted_at'] = (
+            datetime.now(timezone.utc) - timedelta(days=1, seconds=1)).isoformat()
+        self.run_task()
+        self.callback.assert_called_once()
+
+    def test_failed_attempt_is_also_throttled_for_a_day(self):
+        def fail(_):
+            self.assertIn('daily_task:prices', self.state)
+            self.conn.__exit__.assert_called()
+            raise RuntimeError('API unavailable')
+        self.callback.side_effect = fail
+        with self.assertRaises(RuntimeError):
+            self.run_task()
+        self.callback.reset_mock()
+        self.assertGreater(self.run_task(), 86390)
+        self.callback.assert_not_called()
+
+    def test_schedules_are_independent(self):
+        self.run_task('prices')
+        self.run_task('liquid-handlers')
+        self.assertEqual(self.callback.call_count, 2)
+
+    def test_monthly_interval_reuses_existing_timestamp_and_waits_thirty_days(self):
+        name = 'liquid-handler-catalog'
+        self.state['daily_task:' + name] = {'attempted_at': (
+            datetime.now(timezone.utc) - timedelta(days=2)).isoformat()}
+        delay = self.tasks.run_daily(name, self.callback, self.key, every=timedelta(days=30))
+        self.assertGreater(delay, timedelta(days=27).total_seconds())
+        self.callback.assert_not_called()
+        self.state['daily_task:' + name]['attempted_at'] = (
+            datetime.now(timezone.utc) - timedelta(days=31)).isoformat()
+        self.assertEqual(self.tasks.run_daily(name, self.callback, self.key, every=timedelta(days=30)),
+                         timedelta(days=30).total_seconds())
+        self.callback.assert_called_once()
+
+    def test_monthly_failure_sleeps_thirty_days(self):
+        thread = Mock()
+        with patch.object(self.tasks, 'Thread', thread):
+            self.tasks.start_daily_task('profiles', self.callback, self.key, every=timedelta(days=30))
+        with patch.object(self.tasks, 'run_daily', side_effect=RuntimeError('offline')), \
+             patch.object(self.tasks.time, 'sleep', side_effect=InterruptedError) as sleep, \
+             patch.object(self.tasks._log, 'exception'):
+            with self.assertRaises(InterruptedError):
+                thread.call_args.kwargs['target']()
+        sleep.assert_called_once_with(timedelta(days=30).total_seconds())
+
+    def test_no_key_or_another_worker_claim_does_not_run_or_record_work(self):
+        self.key.return_value = None
+        self.assertEqual(self.run_task(), 86400)
+        self.tasks.get_db_connection.assert_not_called()
+        self.key.return_value = 'test-only'
+        self.cursor.fetchone.return_value = [False]
+        self.assertEqual(self.run_task(), 86400)
+        self.assertEqual(self.state, {})
+        self.callback.assert_not_called()
+
+    def test_background_failure_sleeps_a_day_without_hourly_retry(self):
+        thread = Mock()
+        with patch.object(self.tasks, 'Thread', thread):
+            self.tasks.start_daily_task('prices', self.callback, self.key)
+        loop = thread.call_args.kwargs['target']
+        with patch.object(self.tasks, 'run_daily', side_effect=RuntimeError('offline')), \
+             patch.object(self.tasks.time, 'sleep', side_effect=InterruptedError) as sleep, \
+             patch.object(self.tasks._log, 'exception'):
+            with self.assertRaises(InterruptedError):
+                loop()
+        sleep.assert_called_once_with(86400)
+
+
+if __name__ == '__main__':
+    unittest.main()

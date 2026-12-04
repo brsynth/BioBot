@@ -512,7 +512,7 @@
     box.replaceChildren();
     const checked = data.catalog?.checked_at ? new Date(data.catalog.checked_at).toLocaleString() : 'never';
     box.appendChild(node('p', `Prices in USD per 1M tokens (input · cached input · output), Standard tier, from OpenAI's pricing page. Last checked: ${checked}.`, 'admin-help'));
-    if (data.catalog?.price_error) box.appendChild(node('p', `Prices could not be updated (${data.catalog.price_error}); the last known prices are shown and the update is retried hourly.`, 'is-error'));
+    if (data.catalog?.price_error) box.appendChild(node('p', `Prices could not be updated (${data.catalog.price_error}); the last known prices are shown. The next automatic attempt is in 24 hours; you can also refresh manually.`, 'is-error'));
     for (const role of data.roles) {
       const row = card(role.label, role.detail);
       const select = node('select'); select.setAttribute('aria-label', `${role.label} model`);

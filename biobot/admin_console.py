@@ -254,8 +254,8 @@ def save_device(key, data, actor):
         conn.close()
 
 
-def update_device_database(actor, api_key):
-    """Queue online rechecks and a fresh discovery pass without deleting knowledge."""
+def update_device_database(actor, api_key, liquid_handlers_only=False, recheck_existing=True):
+    """Queue a discovery pass, optionally rechecking existing profiles, without deleting knowledge."""
     from device_catalog import start_catalog
     from config import get_api_key
     api_key = api_key or get_api_key()
@@ -268,18 +268,25 @@ def update_device_database(actor, api_key):
                     raise Busy('Device discovery is running. Wait for it to finish before starting an update.')
             cursor.execute('SELECT lookup_key,status,profile FROM device_catalog_jobs WHERE canonical_key IS NULL ORDER BY lookup_key')
             devices = cursor.fetchall()
-            keys = [row['lookup_key'] for row in devices]
+            if liquid_handlers_only:
+                devices = [row for row in devices
+                           if categories_for(row['profile'] or {})[:1] == ['Liquid handling']]
+            keys = [row['lookup_key'] for row in devices] if recheck_existing else []
             for key in keys:
                 cursor.execute('SELECT pg_try_advisory_xact_lock(hashtextextended(%s,0)) AS locked', ('catalog-device:' + key,))
                 if not cursor.fetchone()['locked']:
                     raise Busy('A device is being edited or built. Wait for it to finish before starting an update.')
-            cursor.execute("""UPDATE device_catalog_jobs SET refresh_profile=TRUE,error=NULL,updated_at=NOW(),
-                status=CASE WHEN status='ready' THEN status ELSE 'queued' END WHERE canonical_key IS NULL""")
+            if recheck_existing:
+                cursor.execute("""UPDATE device_catalog_jobs SET refresh_profile=TRUE,error=NULL,updated_at=NOW(),
+                    status=CASE WHEN status='ready' THEN status ELSE 'queued' END
+                    WHERE canonical_key IS NULL AND lookup_key=ANY(%s)""", (keys,))
             new_limit = max(0,int(os.environ.get('BIOBOT_CATALOG_INITIAL_LIMIT','50')))
             target = sum(row['status'] == 'ready' and categories_for(row['profile'] or {})[:1] == ['Liquid handling'] for row in devices) + new_limit if new_limit else 0
             cursor.execute("""UPDATE device_catalog_build SET status='pending',discovery_done=FALSE,
                 next_query='',rounds=0,target_count=%s,updated_at=NOW() WHERE id=1""",(target,))
-            audit(cursor,actor,'update_device_database','catalog',['online_checks','new_instruments'])
+            audit(cursor,actor,'update_device_database','catalog',
+                  (['online_checks'] if recheck_existing else []) + ['new_instruments']
+                  + (['liquid_handlers_only'] if liquid_handlers_only else []))
     finally:
         conn.close()
     start_catalog(api_key,force=True)

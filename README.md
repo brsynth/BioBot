@@ -102,6 +102,12 @@ the bottom without a divider.
 
 Device discovery progress is available with `docker compose logs -f biobot`: search rounds, queued and verified devices, workspace preparation, readiness with elapsed time, and failures.
 
+### Automatic catalog updates
+
+With an installation API key configured, BioBot searches for additional liquid-handler models every 24 hours and rechecks existing liquid-handler profiles every 30 days. Daily discovery does not queue existing profiles for rechecks. Other biology instruments are not queued for automatic rechecks. Each discovery pass targets an additional `BIOBOT_CATALOG_INITIAL_LIMIT` ready liquid handlers (default 50; `0` searches until no more are found). `BIOBOT_CATALOG_ENABLED=0` disables automatic device updates as well as the initial automatic build.
+
+The OpenAI models and prices catalog refreshes every 24 hours. There are no hourly checks or hourly retries. All schedules persist attempt times in PostgreSQL to avoid duplicate runs across server workers and restarts; a failed or busy automatic attempt waits until its next scheduled interval (24 hours for discovery and prices, 30 days for profile rechecks). A schedule without a configured key waits until its next scheduled wake-up. Manual administrator updates remain available. These background updates use the installation key and can consume LLM tokens and web-search fees.
+
 ### Administration
 Set `BIOBOT_ADMINS` to the server owners' comma-separated email addresses, then use the shield button in the account menu to open the dedicated `/admin` workspace. Its interface is separate from protocol chat, with Users and Devices sections. The User/Admin switch returns to the regular workspace. Approved administrators also have access.
 
