@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v1.8.0-rc.3 (2026-12-04)
+
+### Bug Fixes
+
+- Defer busy catalog updates and default documentation to Luna
+  ([`32bd20a`](https://github.com/brsynth/BioBot/commit/32bd20ac6e21fb4d2ff231eaa34839eebb9be659))
+
+
 ## v1.8.0-rc.2 (2026-12-04)
 
 ### Features
