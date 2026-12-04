@@ -2,6 +2,17 @@
 
 <!-- version list -->
 
+## v1.8.0-rc.5 (2026-12-04)
+
+### Bug Fixes
+
+- Persist device discovery and update history across restarts
+  ([`6789240`](https://github.com/brsynth/BioBot/commit/6789240a051d666310f1443484dabbab7f194d5e))
+
+- Reuse cached documentation during protocol chats
+  ([`7bd8a89`](https://github.com/brsynth/BioBot/commit/7bd8a893a11ed2662d4bb357fe1fdb8d939ba704))
+
+
 ## v1.8.0-rc.4 (2026-12-04)
 
 ### Bug Fixes
