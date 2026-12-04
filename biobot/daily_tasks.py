@@ -15,6 +15,34 @@ class TaskDeferred(Exception):
     """No external work started because a prerequisite is temporarily busy."""
 
 
+def record_attempt(cursor, name, *, source, when=None, only_if_missing=False):
+    """Share automatic schedule history with manual and initial catalog work.
+
+    Call within the transaction that queues work, so a rollback cannot postpone
+    maintenance that was never queued. Existing claims survive migrations/resumes.
+    """
+    cursor.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", ('daily:' + name,))
+    setting = 'daily_task:' + name
+    # Catalog callers use dictionary cursors; settings._read expects tuple rows.
+    with cursor.connection.cursor() as settings_cursor:
+        previous = _read(settings_cursor, setting) or {}
+    if only_if_missing and previous.get('attempted_at'):
+        return previous
+    record = {**previous, 'attempted_at': (when or datetime.now(timezone.utc)).isoformat(), 'source': source}
+    record.pop('retry_at', None)
+    _write(cursor, setting, record)
+    return record
+
+
+def record_completion(cursor, name):
+    """Retain completion separately; a long discovery gets a full quiet interval."""
+    cursor.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", ('daily:' + name,))
+    setting = 'daily_task:' + name
+    with cursor.connection.cursor() as settings_cursor:
+        previous = _read(settings_cursor, setting) or {}
+    _write(cursor, setting, {**previous, 'completed_at': datetime.now(timezone.utc).isoformat()})
+
+
 def run_daily(name, callback, get_key, every=EVERY):
     """Run at most once per interval across workers/restarts; return the next delay.
 
@@ -35,12 +63,16 @@ def run_daily(name, callback, get_key, every=EVERY):
             now = datetime.now(timezone.utc)
             attempted = previous.get('attempted_at')
             retry_at = previous.get('retry_at')
-            if attempted or retry_at:
-                due = datetime.fromisoformat(retry_at) if retry_at else datetime.fromisoformat(attempted) + every
+            if attempted or retry_at or previous.get('completed_at'):
+                last_work = max((datetime.fromisoformat(value) for value in
+                                 (attempted, previous.get('completed_at')) if value), default=now)
+                due = datetime.fromisoformat(retry_at) if retry_at else last_work + every
                 remaining = (due - now).total_seconds()
                 if remaining > 0:
                     return remaining
-            _write(cursor, setting, {'attempted_at': now.isoformat()})
+            record = {**previous, 'attempted_at': now.isoformat(), 'source': 'scheduled'}
+            record.pop('retry_at', None)
+            _write(cursor, setting, record)
     finally:
         conn.close()
     try:

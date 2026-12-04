@@ -110,6 +110,8 @@ With an installation API key configured, BioBot searches for additional liquid-h
 
 The OpenAI models and prices catalog refreshes every 24 hours. There are no hourly checks or hourly retries. All schedules persist attempt times in PostgreSQL to avoid duplicate runs across server workers and restarts; a failed automatic attempt waits until its next scheduled interval (24 hours for discovery and prices, 30 days for profile rechecks). Device updates blocked by active discovery or editing are deferred for 24 hours without counting as a completed monthly update. A schedule without a configured key waits until its next scheduled wake-up. Manual administrator updates remain available. These background updates use the installation key and can consume LLM tokens and web-search fees.
 
+Initial discovery, manual updates and catalog resets also save their attempt times in the same persistent schedule history. Discovery completion is saved separately, with the next automatic search due 24 hours after completion. Restarting preserves these dates and only resumes unfinished work or runs maintenance whose interval has elapsed. Existing installations seed missing history once from saved catalog progress. **Admin → Devices** shows the last discovery attempt, completion and profile update attempt.
+
 ### Administration
 Set `BIOBOT_ADMINS` to the server owners' comma-separated email addresses, then use the shield button in the account menu to open the dedicated `/admin` workspace. Its interface is separate from protocol chat, with Users and Devices sections. The User/Admin switch returns to the regular workspace. Approved administrators also have access.
 

@@ -61,6 +61,36 @@ class DailyTasksTests(unittest.TestCase):
         self.run_task('liquid-handlers')
         self.assertEqual(self.callback.call_count, 2)
 
+    def test_manual_update_postpones_both_schedules_across_restart(self):
+        for name in ('liquid-handler-discovery', 'liquid-handler-catalog'):
+            self.tasks.record_attempt(self.cursor, name, source='manual update')
+        # A fresh worker has no local state; only the persisted settings remain.
+        self.tasks.run_daily('liquid-handler-discovery', self.callback, self.key)
+        self.tasks.run_daily('liquid-handler-catalog', self.callback, self.key, every=timedelta(days=30))
+        self.callback.assert_not_called()
+        self.assertEqual(self.state['daily_task:liquid-handler-catalog']['source'], 'manual update')
+
+    def test_legacy_history_is_seeded_once_without_moving_date_on_restart(self):
+        old = datetime.now(timezone.utc) - timedelta(days=2)
+        name = 'liquid-handler-discovery'
+        self.tasks.record_attempt(self.cursor, name, source='existing catalog', when=old, only_if_missing=True)
+        self.tasks.record_attempt(self.cursor, name, source='initial discovery', only_if_missing=True)
+        self.assertEqual(self.state['daily_task:' + name]['attempted_at'], old.isoformat())
+        self.tasks.run_daily(name, self.callback, self.key)
+        self.callback.assert_called_once()
+
+    def test_discovery_completion_starts_a_full_interval_after_a_long_run(self):
+        name = 'liquid-handler-discovery'
+        self.tasks.record_attempt(self.cursor, name, source='initial discovery',
+                                  when=datetime.now(timezone.utc) - timedelta(days=2))
+        self.tasks.record_completion(self.cursor, name)
+        delay = self.tasks.run_daily(name, self.callback, self.key)
+        self.assertGreater(delay, 86390)
+        self.callback.assert_not_called()
+        completed = self.state['daily_task:' + name]['completed_at']
+        self.tasks.record_attempt(self.cursor, name, source='manual update')
+        self.assertEqual(self.state['daily_task:' + name]['completed_at'], completed)
+
     def test_monthly_interval_reuses_existing_timestamp_and_waits_thirty_days(self):
         name = 'liquid-handler-catalog'
         self.state['daily_task:' + name] = {'attempted_at': (

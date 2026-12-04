@@ -284,6 +284,11 @@ def update_device_database(actor, api_key, liquid_handlers_only=False, recheck_e
             target = sum(row['status'] == 'ready' and categories_for(row['profile'] or {})[:1] == ['Liquid handling'] for row in devices) + new_limit if new_limit else 0
             cursor.execute("""UPDATE device_catalog_build SET status='pending',discovery_done=FALSE,
                 next_query='',rounds=0,target_count=%s,updated_at=NOW() WHERE id=1""",(target,))
+            from daily_tasks import record_attempt
+            source = 'manual update' if actor is not None else 'scheduled update'
+            record_attempt(cursor, 'liquid-handler-discovery', source=source)
+            if recheck_existing:
+                record_attempt(cursor, 'liquid-handler-catalog', source=source)
             audit(cursor,actor,'update_device_database','catalog',
                   (['online_checks'] if recheck_existing else []) + ['new_instruments']
                   + (['liquid_handlers_only'] if liquid_handlers_only else []))
@@ -348,6 +353,9 @@ def reset_device_database(actor, api_key):
                 device_series.CACHE_PATH.unlink(missing_ok=True)
             cursor.execute("""UPDATE device_catalog_build SET status='pending',discovery_done=FALSE,
                 next_query='',rounds=0,target_count=NULL,reset_requested=FALSE,reset_actor=NULL,updated_at=NOW() WHERE id=1""")
+            from daily_tasks import record_attempt
+            for name in ('liquid-handler-discovery', 'liquid-handler-catalog'):
+                record_attempt(cursor, name, source='catalog reset')
             audit(cursor, actor, 'reset_device_database', 'catalog', ['devices', 'aliases', 'profiles', 'hardware_catalogs', 'shared_decks', 'series'])
     except Exception:
         if registry_cleared:
