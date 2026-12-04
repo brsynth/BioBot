@@ -529,7 +529,7 @@ def _integrate(key, api_key, verify_identity=False, check_updates=False, automat
                 from deck_library import regenerate_default_deck
                 regenerate_default_deck(profile["device_id"], api_key)
             _log.info('Preparing device documentation: %s [job=%s]',profile['name'],key)
-            preload_documentation(profile['name'],api_key,check_updates=False).result()
+            preload_documentation(profile['name'],api_key,check_updates=check_updates).result()
             cursor.execute("UPDATE device_catalog_jobs SET status = 'ready', reset_layout = FALSE, refresh_profile = FALSE, clarification = NULL, checked_at=NOW(), error = NULL, updated_at = NOW() WHERE lookup_key = %s", (key,))
             conn.commit()
             _log.info("Device ready: %s [job=%s; elapsed=%.1fs]", profile["name"], key, time.monotonic()-started)

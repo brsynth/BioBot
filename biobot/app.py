@@ -1425,9 +1425,9 @@ def chat_stream(chat_id):
             execute(conn, "UPDATE chat_names SET device_name = %s WHERE chat_id = %s AND user_id = %s AND device_name IS NULL", (device, chat_id, user_id))
         preparing_device_job = stored.get("device_job") if stored else None
         if device and not preparing_device_job:
-            # Each request on a device also checks online for new or changed documentation (background, next requests benefit).
+            # Prepared catalog devices reuse local documentation during ordinary chats.
             from documentation_index import preload_documentation
-            preload_documentation(device, user_api_key)
+            preload_documentation(device, user_api_key, check_updates=False)
 
         encrypted_prompt = encrypt_message(user_message)
         if edit_id is not None:

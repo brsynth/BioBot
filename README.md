@@ -104,6 +104,8 @@ Device discovery progress is available with `docker compose logs -f biobot`: sea
 
 ### Automatic catalog updates
 
+Normal chats, including survey protocols, reuse prepared local documentation without running online documentation discovery. Missing local documentation is prepared when needed. Online documentation refreshes run with the monthly device-profile recheck or a manual device update.
+
 With an installation API key configured, BioBot searches for additional liquid-handler models every 24 hours and rechecks existing liquid-handler profiles every 30 days. Daily discovery does not queue existing profiles for rechecks. Other biology instruments are not queued for automatic rechecks. Each discovery pass targets an additional `BIOBOT_CATALOG_INITIAL_LIMIT` ready liquid handlers (default 50; `0` searches until no more are found). `BIOBOT_CATALOG_ENABLED=0` disables automatic device updates as well as the initial automatic build.
 
 The OpenAI models and prices catalog refreshes every 24 hours. There are no hourly checks or hourly retries. All schedules persist attempt times in PostgreSQL to avoid duplicate runs across server workers and restarts; a failed automatic attempt waits until its next scheduled interval (24 hours for discovery and prices, 30 days for profile rechecks). Device updates blocked by active discovery or editing are deferred for 24 hours without counting as a completed monthly update. A schedule without a configured key waits until its next scheduled wake-up. Manual administrator updates remain available. These background updates use the installation key and can consume LLM tokens and web-search fees.
