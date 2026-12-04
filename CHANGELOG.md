@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v1.8.0-rc.4 (2026-12-04)
+
+### Bug Fixes
+
+- Clarify missing protocol setup and resolve labware positions
+  ([`95642ea`](https://github.com/brsynth/BioBot/commit/95642ea5452698f36ce5bbdf5233e9562a73805e))
+
+
 ## v1.8.0-rc.3 (2026-12-04)
 
 ### Bug Fixes
