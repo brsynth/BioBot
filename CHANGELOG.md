@@ -2,6 +2,19 @@
 
 <!-- version list -->
 
+## v1.8.0-rc.6 (2026-12-05)
+
+### Bug Fixes
+
+- Restrict device scope and sanitize catalog database
+  ([`70d855f`](https://github.com/brsynth/BioBot/commit/70d855f887bf8030fa129c86e2052541a0c0140a))
+
+### Features
+
+- Scope survey tasks to shortlisted devices and compare manual coding time
+  ([`6f53e7d`](https://github.com/brsynth/BioBot/commit/6f53e7d40dc4d4080a766c9a0f03ffcabbc69f4d))
+
+
 ## v1.8.0-rc.5 (2026-12-04)
 
 ### Bug Fixes
