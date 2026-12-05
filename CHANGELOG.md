@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v1.8.0-rc.9 (2026-12-05)
+
+### Bug Fixes
+
+- Make survey task expandable by page
+  ([`47faa3c`](https://github.com/brsynth/BioBot/commit/47faa3c5dee894fd1585060957737355b3e618f3))
+
+
 ## v1.8.0-rc.8 (2026-12-05)
 
 ### Bug Fixes
