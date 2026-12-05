@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v1.8.0-rc.7 (2026-12-05)
+
+### Bug Fixes
+
+- Preserve prepared devices during scope verification
+  ([`8f34685`](https://github.com/brsynth/BioBot/commit/8f3468596da2d69168afe5c1ee34a51fd2b3c4d8))
+
+
 ## v1.8.0-rc.6 (2026-12-05)
 
 ### Bug Fixes
