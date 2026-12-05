@@ -13,7 +13,7 @@ from config import get_api_key
 from model_settings import model_for
 from questionnaire import check_sufficient_info
 from workspace_context import WORKSPACE_GUIDANCE
-from equipment_categories import ROBOT_SCOPE
+from equipment_categories import ROBOT_SCOPE, DeviceScopeRejected
     
 
 def get_openai_client(api_key=None):
@@ -103,7 +103,10 @@ def dispatch_device(name, known_devices, api_key=None):
         raise DeviceIncomplete(incomplete, name, scope)
     if result.get("is_liquid_handling_robot") is not True:
         message = result.get("message")
-        raise ValueError(message.strip()[:240] if isinstance(message, str) and message.strip() else guidance)
+        rejection = message.strip()[:240] if isinstance(message, str) and message.strip() else guidance
+        if result.get('is_liquid_handling_robot') is False:
+            raise DeviceScopeRejected(name, rejection)
+        raise ValueError(rejection)
     if not isinstance(result.get("device_id"), str) or not re.fullmatch(r"[a-z0-9][a-z0-9_]{0,63}", result["device_id"]) or not isinstance(result.get("name"), str) or not 1 <= len(result["name"].strip()) <= 200:
         raise ValueError(guidance)
     # Reject an inferred model even if the agent otherwise accepts the device.

@@ -16,7 +16,7 @@
         detail.textContent = state.status === 'failed'
           ? 'Discovery was interrupted. An administrator can retry it in Administration.'
           : state.status === 'resetting' ? 'Clearing the previous catalog before starting fresh.'
-          : 'The page will open automatically when discovery is complete.';
+          : 'The page will open automatically as soon as a device is ready.';
       }
     } catch (_) {
       if (detail) detail.textContent = 'Waiting for the server… reconnecting automatically.';

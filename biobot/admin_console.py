@@ -389,6 +389,8 @@ def sanitize_device_database(actor):
             cursor.execute('DELETE FROM device_catalog_aliases WHERE lookup_key=ANY(%s)', (keys,))
             cursor.execute('DELETE FROM device_identity_merges WHERE source_key=ANY(%s) OR target_key=ANY(%s)', (keys,keys))
             cursor.execute('UPDATE chat_names SET device_job=NULL,device_job_seen=TRUE WHERE device_job=ANY(%s)', (keys,))
+            from device_integration_requests import reopen
+            reopen(cursor,keys)
             cursor.execute('DELETE FROM device_catalog_jobs WHERE lookup_key=ANY(%s)', (keys,))
             if removed_profiles:
                 if not _save_handlers({}, delete_ids=list(removed_profiles)):
@@ -449,6 +451,8 @@ def reset_device_database(actor, api_key):
             cursor.execute('DELETE FROM deck_catalogs')
             cursor.execute('DELETE FROM device_catalog_aliases')
             cursor.execute('DELETE FROM device_identity_merges')
+            from device_integration_requests import reopen
+            reopen(cursor)
             cursor.execute('DELETE FROM device_catalog_jobs')
             cursor.execute('UPDATE chat_names SET device_job=NULL,device_job_seen=TRUE WHERE device_job IS NOT NULL')
             previous_handlers = load_handlers_config()

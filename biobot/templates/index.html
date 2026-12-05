@@ -84,6 +84,23 @@
         <div id="landing-equipment-status" role="status" aria-live="polite"></div>
         <p id="device-catalog-status" role="status" aria-live="polite"></p>
         <p id="device-choice-status" role="status" aria-live="polite"></p>
+        <section id="device-integration-offer" class="device-integration" hidden>
+          <p>Think this device qualifies as a programmable liquid handling robot?</p>
+          <button id="device-integration-open" type="button" class="btn">Request integration</button>
+          <form id="device-integration-form" hidden>
+            <label>Manufacturer and exact model<input id="device-integration-name" maxlength="200" required></label>
+            <label>Why should it qualify?<textarea id="device-integration-reason" minlength="10" maxlength="4000" required placeholder="Describe its programmable liquid transfers and supported controls."></textarea></label>
+            <label>Official documentation link (optional)<input id="device-integration-url" type="url" maxlength="2000" placeholder="https://…"></label>
+            <button type="submit" class="btn">Submit request</button>
+            <button id="device-integration-cancel" type="button" class="btn">Cancel</button>
+          </form>
+          <p id="device-integration-feedback" role="status" aria-live="polite"></p>
+        </section>
+        <details id="device-integration-history" class="device-integration">
+          <summary>My integration requests</summary>
+          <div id="device-integration-list"></div>
+        </details>
+        <input id="device-integration-csrf" type="hidden" value="{{ session.get('admin_csrf','') }}">
         <div id="device-model-choices" class="device-bubbles device-models" aria-label="Choose a model"></div>
         <details class="getting-started">
           <summary>How to use BioBot</summary>
@@ -170,6 +187,7 @@
   <script src="{{ asset_url('deck_universal.js') }}"></script>
   <script src="{{ asset_url('floating_chat.js') }}"></script>
   <script src="{{ asset_url('export_warning.js') }}"></script>
+  <script src="{{ asset_url('device_integration_requests.js') }}"></script>
   <script src="{{ asset_url('workspace.js') }}"></script>
   <script src="{{ asset_url('landing_equipment.js') }}"></script>
   <script src="{{ asset_url('maintenance.js') }}"></script>

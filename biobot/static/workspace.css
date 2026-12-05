@@ -597,3 +597,11 @@ body:not(.landing) .device-bubbles {display:none}
 .getting-started summary {cursor:pointer;font-weight:600}
 .getting-started ol {padding-left:22px;margin:8px 0}
 .getting-started li {margin:5px 0}
+
+.device-integration {margin:10px 0;padding:12px;border:1px solid var(--border);border-radius:10px;font-size:13px;text-align:left;}
+.device-integration form {display:grid;gap:10px;margin-top:12px;}
+.device-integration [hidden], .device-integration[hidden] {display:none;}
+.device-integration label {display:grid;gap:5px;}
+.device-integration input,.device-integration textarea {box-sizing:border-box;width:100%;padding:8px;border:1px solid var(--border);border-radius:6px;background:var(--bg-primary);color:var(--text-primary);font:inherit;}
+.device-integration textarea {min-height:80px;resize:vertical;}
+.workspace-app:not(.landing) .device-integration {display:none;}

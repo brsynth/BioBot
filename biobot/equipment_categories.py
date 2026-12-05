@@ -89,3 +89,10 @@ def is_liquid_handling_robot(profile):
         except (ValueError, TypeError, AttributeError):
             continue
     return False
+
+
+class DeviceScopeRejected(ValueError):
+    """An identified model failed the robot-scope check and may be appealed."""
+    def __init__(self, device, message='Only programmable liquid handling robots are supported. This device is outside that scope.'):
+        super().__init__(message)
+        self.device = device.strip()[:200]

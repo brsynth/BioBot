@@ -2189,6 +2189,59 @@ def _track_device_preparation(user_id, result):
         conn.close()
 
 
+@app.route('/devices/integration-requests', methods=['GET','POST'])
+def device_integration_requests():
+    user_id = session.get('user')
+    if not user_id:
+        return jsonify({'error':'Sign in to request device integration.'}),403
+    from device_integration_requests import submit, list_requests
+    if request.method=='GET':
+        response = jsonify(list_requests(user_id))
+        response.headers['Cache-Control']='no-store'
+        return response
+    token = session.get('admin_csrf')
+    if not token or not secrets.compare_digest(str(request.headers.get('X-CSRF-Token','')),token):
+        return jsonify({'error':'Please reload the page before submitting your request.'}),403
+    if not request.is_json:
+        return jsonify({'error':'Expected JSON data.'}),400
+    try:
+        entry,created = submit(user_id,request.get_json(silent=True))
+        return jsonify({'request':entry,'created':created,
+            'message':'Integration request submitted for administrator review.' if created else 'You already have an open request for this model.'}),201 if created else 200
+    except ValueError as error:
+        return jsonify({'error':str(error)}),400
+
+
+@app.route('/admin/devices/integration-requests', methods=['GET'])
+def admin_device_integration_requests():
+    if not _admin_or_403():
+        return jsonify({'error':'Admins only'}),403
+    from device_integration_requests import list_requests
+    response=jsonify(list_requests())
+    response.headers['Cache-Control']='no-store'
+    return response
+
+
+@app.route('/admin/devices/integration-requests/<int:identifier>', methods=['POST'])
+def admin_review_device_integration_request(identifier):
+    actor,error = _admin_write()
+    if error:
+        return error
+    from device_integration_requests import review
+    from admin_console import Busy
+    data=request.get_json(silent=True) or {}
+    if not isinstance(data,dict):
+        return jsonify({'error':'Expected a review action and note.'}),400
+    try:
+        api_key = _deck_request_context({},actor)[0] if data.get('action')=='recheck' else None
+        review(identifier,actor,data.get('action'),data.get('note',''),api_key)
+        return jsonify({'success':True,'message':'Checking the submitted evidence and preparing the device if it qualifies.' if data.get('action')=='recheck' else 'Request declined.'}),202 if data.get('action')=='recheck' else 200
+    except Busy as error:
+        return jsonify({'error':str(error)}),409
+    except ValueError as error:
+        return jsonify({'error':str(error)}),400
+
+
 @app.route("/devices/validate", methods=["POST"])
 def validate_device():
     user_id = session.get("user")
@@ -2200,6 +2253,7 @@ def validate_device():
     if (not isinstance(name, str) or not 1 <= len(name.strip()) <= 20000
             or not isinstance(prompt, str) or not 1 <= len(prompt.strip()) <= 20000):
         return jsonify({"error": "Enter a biology device name and model."}), 400
+    from equipment_categories import DeviceScopeRejected
     try:
         api_key, _ = _deck_request_context({}, user_id)
         conn = get_db_connection()
@@ -2241,6 +2295,8 @@ def validate_device():
         return jsonify({"incomplete": True, "scope": error.scope, "query": error.query,
                         "message": str(error), "options": options, "choices": choices,
                         "options_source": "online" if discovered else "saved"})
+    except DeviceScopeRejected as error:
+        return jsonify({'error':str(error),'integration_request_allowed':True,'integration_device':error.device}),400
     except ValueError as error:
         return jsonify({"error": str(error)}), 400
     except Exception:

@@ -5,7 +5,7 @@ const vm = require('node:vm');
 const source = fs.readFileSync(`${__dirname}/../biobot/static/admin_console.js`, 'utf8');
 const tick = () => new Promise(setImmediate);
 
-function setup({users = [{id:1,first_name:'First',email:'admin@example.test',admin_status:'approved'}], devices = [], models = null, catalog = {status:'complete', counts:{}},
+function setup({users = [{id:1,first_name:'First',email:'admin@example.test',admin_status:'approved'}], devices = [], integrationRequests = [], models = null, catalog = {status:'complete', counts:{}},
                 survey = {users:[],questions:[],tracking_started_at:'2026-12-02T12:00:00Z'}} = {}) {
   class Element {
     constructor(tag='div') {this.tagName=tag;this.children=[];this.events={};this.attributes={};this.value='';this.dataset={};this.textContent='';
@@ -25,7 +25,7 @@ function setup({users = [{id:1,first_name:'First',email:'admin@example.test',adm
   get('admin-panel-devices').append(get('admin-devices'),get('admin-device-deck'));
   const timers=new Map(), calls=[];
   let serial=0;
-  const state={devices,models,survey,studentSurvey:{users:[],questions:[],tracking_started_at:'2026-12-02T12:00:00Z'},
+  const state={devices,integrationRequests,models,survey,studentSurvey:{users:[],questions:[],tracking_started_at:'2026-12-02T12:00:00Z'},
     studentRun:{protocol:'{"program":[]}',code:'print("Student script")',generated_at:'2026-12-02T12:00:00Z'},modelError:false};
   const context=vm.createContext({document:{getElementById:get,createElement:tag=>new Element(tag),body:{dataset:{userId:'1'}}},window:{},AbortController,
     Option:class extends Element {constructor(text,value,defaultSelected,selected){super('option');this.textContent=text;this.value=value;this.selected=selected;}},
@@ -34,6 +34,7 @@ function setup({users = [{id:1,first_name:'First',email:'admin@example.test',adm
       calls.push({url,options});
       let data=url==='/admin/users' ? users : state.devices;
       if(url==='/devices/catalog') data=catalog;
+      if(url==='/admin/devices/integration-requests') data=state.integrationRequests;
       if(url==='/admin/survey') data=state.survey;
       if(url==='/admin/survey?kind=student') data=state.studentSurvey;
       if(/^\/admin\/survey\/\d+\/run$/.test(url)) data=state.studentRun;
@@ -464,4 +465,28 @@ test('prepared legacy devices show pending scope separately from readiness', asy
   const w=setup({devices:[{key:'legacy',device_id:'legacy',device_name:'Legacy robot',status:'ready',scope_pending:true}]});
   await w.context.window.adminConsole.open();
   assert.match(w.text(w.get('admin-devices')), /ready · scope check pending/);
+});
+
+
+test('device integration reviews preserve note drafts and send the administrator decision',async()=>{
+  const w=setup({integrationRequests:[{id:7,device_name:'Disputed robot',status:'pending',email:'user@example.test',reason:'Documented programmable transfers',reference_url:'https://maker.example/manual'}]});
+  await w.context.window.adminConsole.open();
+  const box=w.get('admin-integration-requests');
+  assert.match(w.text(box),/Disputed robot/);
+  assert.match(w.text(box),/Awaiting review/);
+  const card=box.children[0];
+  const label=card.children.find(child=>child.tagName==='label');
+  const note=label.children[0];note.value='Check chapter 4';note.events.input();
+  const recheck=card.children.find(child=>child.textContent==='Recheck and integrate');
+  w.context.fetch=async(url,options)=>{
+    w.calls.push({url,options});
+    if(url.endsWith('/7')) w.state.integrationRequests[0].status='reviewing';
+    const data=url==='/admin/devices/integration-requests' ? w.state.integrationRequests : url==='/admin/devices' ? [] : {};
+    return {ok:true,json:async()=>data};
+  };
+  await recheck.events.click();
+  const call=w.calls.find(call=>call.url==='/admin/devices/integration-requests/7');
+  assert.equal(call.options.headers['X-CSRF-Token'],'csrf');
+  assert.deepEqual(JSON.parse(call.options.body),{action:'recheck',note:'Check chapter 4'});
+  assert.match(w.text(box),/Checking evidence/);
 });
