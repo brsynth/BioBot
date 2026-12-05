@@ -457,6 +457,91 @@ class CatalogAdminTests(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_restart_preserves_prepared_legacy_status_and_completed_discovery(self):
+        key = self.ready()
+        before = self.catalog._read('SELECT id,layout FROM deck_templates ORDER BY id')
+        with self.connection() as conn, conn.cursor() as cursor:
+            cursor.execute("UPDATE device_catalog_jobs SET profile=profile-'is_liquid_handling_robot'-'robot_evidence' WHERE lookup_key=%s",(key,))
+            cursor.execute("UPDATE device_catalog_build SET status='complete',discovery_done=TRUE WHERE id=1")
+            self.catalog.init_catalog_tables(cursor)
+            self.catalog.init_catalog_tables(cursor)
+        row = self.catalog.find_device(key)
+        self.assertEqual(row['status'], 'ready')
+        self.assertTrue(row['refresh_profile'])
+        state = self.catalog.catalog_status()
+        self.assertEqual(state['counts']['ready'], 1)
+        self.assertTrue(state['available'])
+        self.assertEqual((state['status'],state['discovery_done']), ('complete',True))
+        self.assertEqual(self.catalog._read('SELECT id,layout FROM deck_templates ORDER BY id'),before)
+
+    def test_admin_lists_prepared_legacy_devices_as_pending_scope_without_admitting_them(self):
+        key = self.ready()
+        with self.connection() as conn, conn.cursor() as cursor:
+            cursor.execute("UPDATE device_catalog_jobs SET profile=profile-'is_liquid_handling_robot'-'robot_evidence' WHERE lookup_key=%s",(key,))
+        rows = self.client.get('/admin/devices').get_json()
+        self.assertEqual(len(rows),1)
+        self.assertEqual(rows[0]['status'],'ready')
+        self.assertTrue(rows[0]['scope_pending'])
+        self.assertEqual(self.client.get('/devices/equipment').get_json(),[])
+        self.assertEqual(self.catalog.job_status(key)['status'],'queued')
+
+    def test_restart_recovers_prepared_entries_requeued_by_previous_scope_migration(self):
+        import daily_tasks
+        key = self.ready()
+        with self.connection() as conn, conn.cursor() as cursor:
+            cursor.execute("UPDATE device_catalog_jobs SET status='queued',refresh_profile=TRUE,profile=profile-'is_liquid_handling_robot'-'robot_evidence' WHERE lookup_key=%s",(key,))
+            cursor.execute("UPDATE device_catalog_build SET status='building',discovery_done=FALSE WHERE id=1")
+            daily_tasks.record_completion(cursor,'liquid-handler-discovery')
+            self.catalog.init_catalog_tables(cursor)
+        state = self.catalog.catalog_status()
+        self.assertEqual(self.catalog.find_device(key)['status'],'ready')
+        self.assertEqual(state['counts']['ready'],1)
+        self.assertNotIn('queued',state['counts'])
+        self.assertTrue(state['available'])
+
+    def test_scope_recovery_requires_prepared_assets_and_preserves_explicit_resets(self):
+        key = self.ready()
+        with self.connection() as conn, conn.cursor() as cursor:
+            cursor.execute("UPDATE device_catalog_jobs SET status='queued',reset_layout=TRUE,profile=profile-'is_liquid_handling_robot'-'robot_evidence' WHERE lookup_key=%s",(key,))
+            self.catalog.init_catalog_tables(cursor)
+        self.assertEqual(self.catalog.find_device(key)['status'],'queued')
+        with self.connection() as conn, conn.cursor() as cursor:
+            cursor.execute("UPDATE device_catalog_jobs SET reset_layout=FALSE WHERE lookup_key=%s",(key,))
+            with patch('documentation_index.prepared_devices',return_value=set()):
+                self.catalog.init_catalog_tables(cursor)
+        self.assertEqual(self.catalog.find_device(key)['status'],'queued')
+        with self.connection() as conn, conn.cursor() as cursor:
+            cursor.execute('DELETE FROM deck_templates')
+            self.catalog.init_catalog_tables(cursor)
+        self.assertEqual(self.catalog.find_device(key)['status'],'queued')
+
+    def test_scope_only_verification_reuses_prepared_workspace_and_documentation(self):
+        key = self.ready()
+        with self.connection() as conn, conn.cursor() as cursor:
+            cursor.execute("UPDATE device_catalog_jobs SET profile=profile-'is_liquid_handling_robot'-'robot_evidence',refresh_profile=TRUE WHERE lookup_key=%s",(key,))
+        self.profile.reset_mock(); self.geometry.reset_mock(); self.docs_preload.reset_mock()
+        with patch.object(self.library,'get_device_deck') as workspace:
+            self.catalog._integrate(key,'test-key',automatic=True)
+        self.profile.assert_called_once()
+        workspace.assert_not_called();self.geometry.assert_not_called();self.docs_preload.assert_not_called()
+        row = self.catalog.find_device(key)
+        self.assertEqual(row['status'],'ready')
+        self.assertTrue(row['profile']['is_liquid_handling_robot'])
+        self.assertFalse(row['refresh_profile'])
+
+    def test_failed_scope_check_keeps_prepared_work_and_does_not_requeue_on_restart(self):
+        key = self.ready()
+        with self.connection() as conn, conn.cursor() as cursor:
+            cursor.execute("UPDATE device_catalog_jobs SET profile=profile-'is_liquid_handling_robot'-'robot_evidence',refresh_profile=TRUE WHERE lookup_key=%s",(key,))
+        self.profile.side_effect=ValueError('Scope evidence temporarily unavailable')
+        self.catalog._integrate(key,'test-key',automatic=True)
+        with self.connection() as conn, conn.cursor() as cursor:
+            self.catalog.init_catalog_tables(cursor)
+        row = self.catalog.find_device(key)
+        self.assertEqual(row['status'],'ready')
+        self.assertFalse(row['refresh_profile'])
+        self.assertIn('Scope evidence',row['error'])
+
     def test_legacy_scope_is_reverified_before_cached_device_is_ready(self):
         key = self.ready()
         with self.connection() as conn, conn.cursor() as cursor:

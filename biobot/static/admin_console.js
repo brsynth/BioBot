@@ -387,10 +387,11 @@
     if (deckPanel && box.contains?.(deckPanel)) box.parentElement.appendChild(deckPanel);
     box.replaceChildren(); deviceCards.clear();
     for (const device of visible) {
-      const row = card(device.device_name, `${device.status} · ${device.output_type || device.output_format || 'Instruction format pending'}`);
+      const status = `${device.status}${device.scope_pending ? ' · scope check pending' : ''}`;
+      const row = card(device.device_name, `${status} · ${device.output_type || device.output_format || 'Instruction format pending'}`);
       row.classList.toggle('is-search-match', !!query);
       highlight(row.children[0], device.device_name, query);
-      highlight(row.children[1], `${device.status} · ${device.output_type || device.output_format || 'Instruction format pending'}`, query);
+      highlight(row.children[1], `${status} · ${device.output_type || device.output_format || 'Instruction format pending'}`, query);
       const features = node('p', undefined, 'admin-tags'); highlight(features, (device.features || []).join(' · ') || 'Features not yet documented', query);
       row.appendChild(features);
       for (const constraint of device.constraints || []) {

@@ -458,3 +458,10 @@ test('Sanitize confirms scope, sends protected cleanup and refreshes devices', a
   assert.ok(w.calls.some(call=>call.url==='/admin/devices'));
   assert.equal(confirmations,1);
 });
+
+
+test('prepared legacy devices show pending scope separately from readiness', async()=>{
+  const w=setup({devices:[{key:'legacy',device_id:'legacy',device_name:'Legacy robot',status:'ready',scope_pending:true}]});
+  await w.context.window.adminConsole.open();
+  assert.match(w.text(w.get('admin-devices')), /ready · scope check pending/);
+});

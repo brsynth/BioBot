@@ -135,7 +135,7 @@ def _local_profile(identifier, profiles, catalog_profile=None):
     return {**(local or {}), **(catalog_profile or {})}
 
 
-def devices():
+def devices(include_pending_scope=False):
     from device_catalog import _read, lookup_key, family_clarification
     from handlers import load_handlers_config
     from device_catalog import reset_pending
@@ -150,11 +150,13 @@ def devices():
         if row['device_id']:
             seen.add(row['device_id'])
         verified_profile = _local_profile(row['device_id'], profiles, row['profile'])
-        if not is_liquid_handling_robot(verified_profile):
+        scope_pending = ('is_liquid_handling_robot' not in verified_profile
+                         and row['status']=='ready' and row['device_id'] in layout_ids)
+        if not is_liquid_handling_robot(verified_profile) and not (include_pending_scope and scope_pending):
             continue
         profile = {} if row['reset_layout'] else verified_profile
         result.append({'key': row['lookup_key'], 'device_id': row['device_id'], 'device_name': row['device_name'] or row['requested_name'],
-                       'identity': profile.get('identity') or {}, 'has_layout': row['device_id'] in layout_ids, 'status': row['status'], 'features': profile.get('features', []), 'search_terms': profile.get('search_terms', []), 'categories': categories_for(profile), 'constraints': profile.get('constraints', []),
+                       'identity': profile.get('identity') or {}, 'has_layout': row['device_id'] in layout_ids, 'status': row['status'], 'scope_pending': scope_pending, 'features': profile.get('features', []), 'search_terms': profile.get('search_terms', []), 'categories': categories_for(profile), 'constraints': profile.get('constraints', []),
                        'output_type': profile.get('output_type', ''), 'output_format': profile.get('output_format', ''), 'error': row['error'], 'clarification': family_clarification(row)})
         if row['device_id']:
             seen.add(row['device_id'])
