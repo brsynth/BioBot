@@ -17,7 +17,7 @@ class DailyCatalogUpdateTests(unittest.TestCase):
         self.conn.cursor.return_value.__enter__.return_value = self.cursor
         self.cursor.fetchone.return_value = {'locked': True}
         self.cursor.fetchall.return_value = [
-            {'lookup_key': 'pipettor', 'status': 'ready', 'profile': {'categories': ['Liquid handling'], 'programmable': True, 'is_liquid_handling_robot': True, 'robot_evidence': [{'url':'https://maker.example/manual', 'claim':'Programmable well transfers'}]}},
+            {'lookup_key': 'pipettor', 'status': 'ready', 'profile': {'name':'Opentrons OT-2', 'categories': ['Liquid handling'], 'programmable': True, 'is_liquid_handling_robot': True, 'robot_evidence': [{'url':'https://maker.example/manual', 'claim':'Programmable well transfers'}]}},
             {'lookup_key': 'imager', 'status': 'ready', 'profile': {'categories': ['Imaging']}},
             {'lookup_key': 'washer', 'status': 'ready', 'profile': {'categories': ['Liquid handling'], 'programmable': True, 'is_liquid_handling_robot': False}},
             {'lookup_key': 'candidate', 'status': 'excluded', 'profile': {}},
@@ -49,7 +49,7 @@ class DailyCatalogUpdateTests(unittest.TestCase):
         self.start.assert_called_once_with('test-only', force=True)
         target = next(call.args[1][0] for call in self.cursor.execute.call_args_list
                       if 'target_count=%s' in call.args[0])
-        self.assertEqual(target, 6)
+        self.assertIsNone(target)
         audit = next(call for call in self.cursor.execute.call_args_list if 'INSERT INTO admin_audit' in call.args[0])
         self.assertIsNone(audit.args[1][0])
         self.assertIn('liquid_handlers_only', audit.args[1][3])
@@ -71,7 +71,7 @@ class DailyCatalogUpdateTests(unittest.TestCase):
         self.assertFalse(any('SET refresh_profile=TRUE' in query for query in queries))
         target = next(call.args[1][0] for call in self.cursor.execute.call_args_list
                       if 'target_count=%s' in call.args[0])
-        self.assertEqual(target, 6)
+        self.assertIsNone(target)
         audit = next(call for call in self.cursor.execute.call_args_list if 'INSERT INTO admin_audit' in call.args[0])
         self.assertNotIn('online_checks', audit.args[1][3])
         self.start.assert_called_once_with('test-only', force=True)
