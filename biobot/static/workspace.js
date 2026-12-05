@@ -280,7 +280,7 @@
     const job = result.catalog_job;
     while (result.status !== "ready") {
       if (result.incomplete) return result;
-      if (["failed", "excluded"].includes(result.status)) {
+      if (["failed", "excluded", "documentation_unavailable"].includes(result.status)) {
         const error = Error(result.error || "Could not prepare this device. Please retry.");
         error.integrationRequestAllowed = result.integration_request_allowed === true;
         error.integrationDevice = result.integration_device || result.name;

@@ -176,6 +176,7 @@ class CatalogAdminTests(unittest.TestCase):
 
     def test_device_waits_for_documentation_before_ready_and_fetch_failure_is_not_ready(self):
         from concurrent.futures import Future
+        from documentation_text import DocumentationUnavailable
         pending=Future()
         key=self.queue()
         self.docs_preload.side_effect=None
@@ -189,12 +190,46 @@ class CatalogAdminTests(unittest.TestCase):
             try:
                 self.assertTrue(self.docs_preload.called)
                 self.assertEqual(self.catalog.job_status(key)['status'],'building')
-                pending.set_exception(ValueError('No usable device documentation was downloaded. Please retry.'))
+                pending.set_exception(DocumentationUnavailable('No usable device documentation is available yet.'))
             finally:
                 if not pending.done(): pending.set_result(True)
             work.result(timeout=3)
-        self.assertEqual(self.catalog.job_status(key)['status'],'failed')
+        self.assertEqual(self.catalog.job_status(key)['status'],'documentation_unavailable')
         self.assertIn('No usable device documentation',self.catalog.job_status(key)['error'])
+
+    def test_missing_manual_is_an_expected_state_and_explicit_retry_can_make_it_ready(self):
+        from concurrent.futures import Future
+        from documentation_text import DocumentationUnavailable
+        failed=Future();failed.set_exception(DocumentationUnavailable('No usable device documentation is available yet.'))
+        self.docs_prepared.return_value=set()
+        self.docs_preload.side_effect=None;self.docs_preload.return_value=failed
+        key=self.queue()
+        with self.assertLogs(self.catalog._log,level='INFO') as logs:
+            self.catalog._integrate(key,'test-key')
+        self.assertFalse(any(record.exc_info or record.levelno>=40 for record in logs.records))
+        status=self.client.get('/devices/discovery/'+key).json
+        self.assertEqual(status['status'],'documentation_unavailable')
+        self.assertIn('documentation is unavailable',status['message'])
+        self.assertNotIn('integration_request_allowed',status)
+        self.assertEqual(self.client.get('/devices/equipment').json,[])
+        self.assertEqual(self.catalog.catalog_status()['counts']['documentation_unavailable'],1)
+        complete=Future();complete.set_result(True)
+        def recover(name,*args,**kwargs):
+            self.docs_prepared.return_value.add(name)
+            return complete
+        self.docs_preload.side_effect=recover
+        with patch.object(self.catalog,'resume_device'):
+            self.assertEqual(self.catalog.request_device(PROFILE['name'],'test-key')['status'],'queued')
+        self.catalog._integrate(key,'test-key')
+        self.assertEqual(self.catalog.job_status(key)['status'],'ready')
+        self.assertEqual(self.profile.call_count,1)
+
+    def test_legacy_missing_documentation_error_is_reclassified_on_startup(self):
+        key=self.queue()
+        with self.connection() as conn, conn.cursor() as cursor:
+            cursor.execute("UPDATE device_catalog_jobs SET status='failed',error='No usable device documentation was downloaded. Please retry.' WHERE lookup_key=%s",(key,))
+            self.catalog.init_catalog_tables(cursor)
+        self.assertEqual(self.catalog.find_device(key)['status'],'documentation_unavailable')
 
     def test_legacy_catalog_entry_without_index_is_identified_but_not_ready(self):
         key=self.ready()

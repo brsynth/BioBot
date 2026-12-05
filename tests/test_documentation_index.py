@@ -178,11 +178,19 @@ class DocumentationPreparationTests(unittest.TestCase):
             self.assertTrue(future.result(timeout=5))
             refresh.assert_not_called()
 
-    def test_missing_documentation_does_not_report_ready(self):
+    def test_missing_documentation_does_not_report_ready_or_log_a_traceback(self):
+        from documentation_text import DocumentationUnavailable
         handlers = types.SimpleNamespace(load_handlers_config=lambda:{"robot":{"name":"Missing manual robot", "docs_path":"docs/missing", "store_path":"index.pkl"}}, detect_handler=lambda *args:None)
-        with patch.dict(sys.modules, {"handlers":handlers}), patch.object(documentation,"load_or_build_index",return_value=([],[],None)):
-            with self.assertRaisesRegex(ValueError,"No usable device documentation"):
+        warning_logged=threading.Event()
+        import logging
+        logger=logging.getLogger(documentation.__name__)
+        with patch.dict(sys.modules, {"handlers":handlers}), patch.object(documentation,"load_or_build_index",return_value=([],[],None)), \
+             patch.object(logger,'warning',side_effect=lambda *args:warning_logged.set()) as warning, patch.object(logger,'exception') as unexpected:
+            with self.assertRaisesRegex(DocumentationUnavailable,"No usable device documentation"):
                 documentation.preload_documentation("Missing manual robot", "test-key", check_updates=False).result(timeout=5)
+            self.assertTrue(warning_logged.wait(2))
+        warning.assert_called_once()
+        unexpected.assert_not_called()
 
 
 class EmbeddingRetryTests(unittest.TestCase):

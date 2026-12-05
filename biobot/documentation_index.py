@@ -20,7 +20,7 @@ from api_budget import metered_openai
 OpenAI = metered_openai(OpenAI)
 from config import get_api_key
 from doc_loader import load_and_chunk_docs, get_supported_extensions
-from documentation_text import TEXT_VERSION
+from documentation_text import TEXT_VERSION, DocumentationUnavailable
 from doc_fetcher import fetch_documentation, update_documentation, reuse_documentation
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -238,7 +238,7 @@ def preload_documentation(device, api_key=None, check_updates=False):
             existed = (SCRIPT_DIR / handlers[handler_id]["docs_path"] / handlers[handler_id]["store_path"]).exists()
             _, _, index = load_or_build_index(handler_id, handlers[handler_id], api_key=api_key)
             if index is None:
-                raise ValueError("No usable device documentation was downloaded. Please retry.")
+                raise DocumentationUnavailable("No usable device documentation is available yet. Retry after adding documentation or when an official source becomes accessible.")
             if existed and check_updates:
                 refresh_index(handlers[handler_id], api_key=api_key)
             return True
@@ -254,8 +254,9 @@ def preload_documentation(device, api_key=None, check_updates=False):
                 del _pending[job_key]
         try:
             result.result()
+        except DocumentationUnavailable as error:
+            logging.getLogger(__name__).warning("Documentation unavailable for %s: %s",device,error)
         except Exception:
-            import logging
             logging.getLogger(__name__).exception("Device documentation preload failed")
     future.add_done_callback(finished)
     return future

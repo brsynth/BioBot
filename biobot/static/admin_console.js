@@ -387,7 +387,7 @@
     if (deckPanel && box.contains?.(deckPanel)) box.parentElement.appendChild(deckPanel);
     box.replaceChildren(); deviceCards.clear();
     for (const device of visible) {
-      const status = `${device.status}${device.scope_pending ? ' · scope check pending' : ''}`;
+      const status = `${device.status==='documentation_unavailable' ? 'documentation unavailable' : device.status}${device.scope_pending ? ' · scope check pending' : ''}`;
       const row = card(device.device_name, `${status} · ${device.output_type || device.output_format || 'Instruction format pending'}`);
       row.classList.toggle('is-search-match', !!query);
       highlight(row.children[0], device.device_name, query);
@@ -432,7 +432,7 @@
       integrationRequestsSnapshot=snapshot;
       box.replaceChildren();
       if (!requests.length) {box.textContent='No integration requests.';return;}
-      const labels={pending:'Awaiting review',reviewing:'Checking evidence',integrated:'Integrated',declined:'Declined',not_verified:'Further evidence needed',failed:'Check failed'};
+      const labels={pending:'Awaiting review',reviewing:'Checking evidence',integrated:'Integrated',declined:'Declined',not_verified:'Further evidence needed',documentation_unavailable:'Documentation unavailable',failed:'Check failed'};
       for (const request of requests) {
         const row=card(request.device_name,`${labels[request.status] || request.status} · ${request.email || 'User'}`);
         row.appendChild(node('p',request.reason));
@@ -480,7 +480,7 @@
   let rebuildTimer;
   function renderCatalogProgress(state) {
       const counts = state.counts || {};
-      document.getElementById('admin-catalog-progress').textContent = `Device database ${state.status}: ${counts.ready || 0} ready · ${counts.discovered || 0} identified, awaiting documentation · ${state.updating || 0} checking online · ${(counts.queued || 0) + (counts.building || 0)} being prepared · ${(counts.failed || 0) + (state.update_errors || 0)} need retry.`;
+      document.getElementById('admin-catalog-progress').textContent = `Device database ${state.status}: ${counts.ready || 0} ready · ${(counts.discovered || 0) + (counts.documentation_unavailable || 0)} identified, awaiting documentation · ${state.updating || 0} checking online · ${(counts.queued || 0) + (counts.building || 0)} being prepared · ${(counts.failed || 0) + (state.update_errors || 0)} need retry.`;
       const history = state.history || {};
       const discovery = history['liquid-handler-discovery'] || {};
       const update = history['liquid-handler-catalog'] || {};
