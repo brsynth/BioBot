@@ -7,6 +7,7 @@ releases its locks so the next worker can resume unfinished entries.
 from api_budget import shared_setup
 from background_jobs import BackgroundExecutor
 from concurrent.futures import wait
+from documentation_text import DocumentationUnavailable
 from equipment_categories import categories_for, require_discovered_categories, is_liquid_handling_robot, ROBOT_SCOPE, DeviceScopeRejected
 import json
 import logging
@@ -85,6 +86,9 @@ def init_catalog_tables(cursor):
         ALTER TABLE device_catalog_jobs ADD COLUMN IF NOT EXISTS clarification JSONB;
         ALTER TABLE device_catalog_jobs ADD COLUMN IF NOT EXISTS billing_user INTEGER;
         ALTER TABLE device_catalog_jobs ADD COLUMN IF NOT EXISTS on_demand BOOLEAN NOT NULL DEFAULT FALSE;
+        UPDATE device_catalog_jobs SET status='documentation_unavailable',
+            error='No usable device documentation is available yet. Retry when an official source becomes accessible.'
+            WHERE status='failed' AND error='No usable device documentation was downloaded. Please retry.';
         UPDATE device_catalog_jobs j SET on_demand=TRUE WHERE NOT on_demand AND (billing_user IS NOT NULL OR EXISTS
             (SELECT 1 FROM chat_names c WHERE c.device_job=j.lookup_key OR c.device_name=j.device_name OR c.device_name=j.requested_name));
         CREATE TABLE IF NOT EXISTS device_catalog_build (
@@ -220,6 +224,9 @@ def job_status(key):
         result.update(integration_request_allowed=True, integration_device=result["name"], error="Only programmable liquid handling robots are supported. This device is outside that scope.", message="Device excluded: outside programmable liquid handling robot scope.")
     if row["status"] == "ready":
         result.update(device_id=row["device_id"], message="Device ready.")
+    if row['status']=='documentation_unavailable':
+        result.update(message='Device identified; documentation is unavailable.',
+                      error=row['error'] or 'Documentation is unavailable. Retry when a usable official manual can be retrieved.')
     if row["status"] == "failed":
         result["error"] = row["error"] or "Device discovery failed. Please retry."
     return result
@@ -326,7 +333,7 @@ def start_catalog(api_key=None, force=False):
         SELECT 1 FROM device_catalog_jobs WHERE canonical_key IS NULL AND
         (status IN ('queued','building') OR refresh_profile OR (status='ready' AND model_key IS NULL AND error IS NULL))
         ) AS pending_work,
-        (SELECT COUNT(*) FROM device_catalog_jobs WHERE canonical_key IS NULL AND status='discovered') AS awaiting_documentation,
+        (SELECT COUNT(*) FROM device_catalog_jobs WHERE canonical_key IS NULL AND status IN ('discovered','documentation_unavailable')) AS awaiting_documentation,
         (SELECT COUNT(*) FROM device_catalog_jobs WHERE canonical_key IS NULL AND status='failed') AS failed_candidates
         FROM device_catalog_build WHERE id=1""", one=True)
     if state and state['status'] == 'complete' and state['discovery_done'] and not state['pending_work']:
@@ -378,9 +385,9 @@ def request_device(name, api_key=None):
             from api_budget import funded_user
             cursor.execute("""INSERT INTO device_catalog_jobs (lookup_key, requested_name, billing_user, on_demand) VALUES (%s, %s, %s, TRUE)
                               ON CONFLICT (lookup_key) DO UPDATE SET
-                              status = CASE WHEN device_catalog_jobs.status IN ('failed','excluded','discovered') THEN 'queued' ELSE device_catalog_jobs.status END,
+                              status = CASE WHEN device_catalog_jobs.status IN ('failed','excluded','discovered','documentation_unavailable') THEN 'queued' ELSE device_catalog_jobs.status END,
                               on_demand = TRUE,
-                              billing_user = CASE WHEN device_catalog_jobs.status IN ('failed','queued','discovered') THEN EXCLUDED.billing_user ELSE device_catalog_jobs.billing_user END,
+                              billing_user = CASE WHEN device_catalog_jobs.status IN ('failed','queued','discovered','documentation_unavailable') THEN EXCLUDED.billing_user ELSE device_catalog_jobs.billing_user END,
                               error = NULL""", (key, name, funded_user(api_key or get_api_key(required=False))))
     finally:
         conn.close()
@@ -623,7 +630,9 @@ def _integrate(key, api_key, verify_identity=False, check_updates=False, automat
             _log.info("Device ready: %s [job=%s; elapsed=%.1fs]", profile["name"], key, time.monotonic()-started)
     except Exception as error:
         conn.rollback()
-        if isinstance(error, DeviceFamily):
+        if isinstance(error, DocumentationUnavailable):
+            _log.info("Device identified but documentation unavailable: %s [job=%s]", row['device_name'] or row['requested_name'],key)
+        elif isinstance(error, DeviceFamily):
             _log.info("Device family needs an exact model selection: %s", key)
         else:
             _log.exception("Device catalog integration failed for %s", key)
@@ -637,9 +646,9 @@ def _integrate(key, api_key, verify_identity=False, check_updates=False, automat
                 message = str(error) if isinstance(error, (ValueError, BudgetError)) else "Device discovery was interrupted. Please retry."
             clarification = error.clarification if isinstance(error, DeviceFamily) else None
             cursor.execute("UPDATE device_catalog_jobs SET status=%s,error=%s,clarification=%s,refresh_profile=FALSE,review_context=NULL,checked_at=NOW(),updated_at=NOW() WHERE lookup_key=%s AND canonical_key IS NULL",
-                           ('ready' if was_ready and not clarification else 'failed', message[:240], Json(clarification) if clarification else None, key))
+                           ('documentation_unavailable' if isinstance(error,DocumentationUnavailable) else 'ready' if was_ready and not clarification else 'failed', message[:240], Json(clarification) if clarification else None, key))
             from device_integration_requests import finish
-            finish(cursor,key,'failed',message[:240])
+            finish(cursor,key,'documentation_unavailable' if isinstance(error,DocumentationUnavailable) else 'failed',message[:240])
     finally:
         conn.close()  # releases the session advisory lock, including on failure
 

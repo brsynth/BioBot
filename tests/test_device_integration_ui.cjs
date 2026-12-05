@@ -91,6 +91,8 @@ test('workspace preserves appeal eligibility for immediate and background scope 
   await assert.rejects(context.resolve('/devices/validate',{signal:controller.signal},async()=>{}),error=>error.integrationRequestAllowed && error.integrationDevice==='Maker Model7');
   response={ok:true,json:async()=>({catalog_job:'job',status:'excluded',name:'Maker Model7',integration_request_allowed:true,error:'Outside scope'})};
   await assert.rejects(context.resolve('/devices/validate',{signal:controller.signal},async()=>{}),error=>error.integrationRequestAllowed && error.integrationDevice==='Maker Model7');
+  response={ok:true,json:async()=>({catalog_job:'job',status:'documentation_unavailable',name:'Maker Model7',error:'Documentation unavailable'})};
+  await assert.rejects(context.resolve('/devices/validate',{signal:controller.signal},async()=>{}),error=>error.message==='Documentation unavailable' && !error.integrationRequestAllowed);
   response={ok:false,json:async()=>({error:'Service unavailable'})};
   await assert.rejects(context.resolve('/devices/validate',{signal:controller.signal},async()=>{}),error=>!error.integrationRequestAllowed);
 });

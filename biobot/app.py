@@ -1322,7 +1322,7 @@ def mark_chat_read(chat_id):
         execute(conn, """UPDATE chat_names c SET device_job_seen=TRUE WHERE c.chat_id=%s AND c.user_id=%s
                         AND EXISTS (SELECT 1 FROM device_catalog_jobs j LEFT JOIN device_catalog_jobs canonical
                           ON canonical.lookup_key=j.canonical_key WHERE j.lookup_key=c.device_job
-                          AND COALESCE(canonical.status,j.status) IN ('ready','failed'))""", (chat_id,user_id),commit=True)
+                          AND COALESCE(canonical.status,j.status) IN ('ready','failed','documentation_unavailable'))""", (chat_id,user_id),commit=True)
     finally:
         conn.close()
     return jsonify({"success": True})
@@ -1524,7 +1524,10 @@ def chat_stream(chat_id):
                 while entry['status'] != 'ready':
                     if entry.get('incomplete'):
                         raise ValueError('Choose an exact physical model for this protocol.')
-                    if entry['status'] == 'failed':
+                    if entry['status']=='documentation_unavailable':
+                        from documentation_text import DocumentationUnavailable
+                        raise DocumentationUnavailable(entry.get('error') or 'Device documentation is unavailable.')
+                    if entry['status'] in {'failed','excluded'}:
                         raise ValueError(entry.get('error') or 'Could not prepare the selected device.')
                     yield "__STATUS__:" + entry.get('message', 'Preparing your device workspace…') + "\n"
                     if stop.is_set():
@@ -1589,9 +1592,15 @@ def chat_stream(chat_id):
             if stop.is_set():
                 return
             import sys
-            print(f"Stream error: {e}", file=sys.stderr, flush=True)
+            from documentation_text import DocumentationUnavailable
+            if isinstance(e,DocumentationUnavailable):
+                app.logger.info('Device documentation unavailable during preparation: %s',e)
+            else:
+                print(f"Stream error: {e}", file=sys.stderr, flush=True)
             error_msg = str(e).lower()
-            if isinstance(e, BudgetError) or "allowance" in error_msg:
+            if isinstance(e,DocumentationUnavailable):
+                reply = str(e)
+            elif isinstance(e, BudgetError) or "allowance" in error_msg:
                 reply = str(e)
             elif "auth" in error_msg or "api key" in error_msg or "401" in error_msg or "403" in error_msg:
                 reply = "Your API key appears to be invalid or expired. Please update it in Settings."

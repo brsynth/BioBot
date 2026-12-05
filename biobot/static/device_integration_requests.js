@@ -9,7 +9,7 @@
   const reference = document.getElementById('device-integration-url');
   const history = document.getElementById('device-integration-history');
   let rejectedChoice = false;
-  const labels = {pending:'Awaiting administrator review',reviewing:'Checking evidence',integrated:'Integrated',declined:'Declined',not_verified:'Further evidence needed',failed:'Check failed; review needed'};
+  const labels = {pending:'Awaiting administrator review',reviewing:'Checking evidence',integrated:'Integrated',declined:'Declined',not_verified:'Further evidence needed',documentation_unavailable:'Documentation unavailable',failed:'Check failed; review needed'};
   async function api(method='GET',body) {
     const response = await fetch('/devices/integration-requests',{method,
       headers:{'Content-Type':'application/json','X-CSRF-Token':document.getElementById('device-integration-csrf').value},
