@@ -2,6 +2,19 @@
 
 <!-- version list -->
 
+## v1.8.0-rc.8 (2026-12-05)
+
+### Bug Fixes
+
+- Show integration requests contextually and anchor help panel
+  ([`3fec66a`](https://github.com/brsynth/BioBot/commit/3fec66a50ecbd73d3cc7e234eb6d39e986630b99))
+
+### Features
+
+- Add device integration reviews and resilient discovery
+  ([`60b6da3`](https://github.com/brsynth/BioBot/commit/60b6da36d125db7563b36c30ac6b46411cdd070b))
+
+
 ## v1.8.0-rc.7 (2026-12-05)
 
 ### Bug Fixes
