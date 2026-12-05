@@ -47,3 +47,28 @@ class EquipmentCategoryTests(unittest.TestCase):
         self.assertEqual(categories_for(profile), ['Liquid handling'])
         self.assertIn('Analysis & detection', categories_for({'features': ['Analyte detection']}))
         self.assertIn('Analysis & detection', categories_for({'features': ['Fluorescence detection']}))
+
+
+class RobotScopeTests(unittest.TestCase):
+    def test_requires_explicit_source_backed_robot_verification(self):
+        from equipment_categories import is_liquid_handling_robot
+        evidence = [{'url': 'https://maker.example/manual', 'claim': 'Programmable source/destination well transfers and volumes'}]
+        robot = {'programmable': True, 'is_liquid_handling_robot': True, 'robot_evidence': evidence}
+        self.assertTrue(is_liquid_handling_robot(robot))
+        for change in ({'programmable': False}, {'is_liquid_handling_robot': 'true'},
+                       {'robot_evidence': []}, {'robot_evidence': [{'url':'file:///manual','claim':'transfer'}]},
+                       {'robot_evidence': [{'url':'https://maker.example/manual','claim':''}]},
+                       {'robot_evidence': [{'url':'https://[invalid','claim':'transfer'}]}):
+            with self.subTest(change=change):
+                self.assertFalse(is_liquid_handling_robot({**robot, **change}))
+
+    def test_liquid_handling_category_cannot_establish_robot_eligibility(self):
+        from equipment_categories import is_liquid_handling_robot
+        for name, features in [('MEDIAJET', ['Media dispensing', 'Petri dish filling']),
+                               ('ImmunoWash 1575', ['Microplate washing', 'Dispensing']),
+                               ('Bulk dispenser', ['Reagent dispensing']),
+                               ('Unknown legacy robot', ['Pipetting'])]:
+            profile = {'name': name, 'programmable': True, 'categories': ['Liquid handling'], 'features': features}
+            with self.subTest(name=name):
+                self.assertFalse(is_liquid_handling_robot(profile))
+                self.assertFalse(is_liquid_handling_robot({**profile, 'is_liquid_handling_robot':False}))

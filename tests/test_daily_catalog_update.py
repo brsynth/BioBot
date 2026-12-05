@@ -17,8 +17,9 @@ class DailyCatalogUpdateTests(unittest.TestCase):
         self.conn.cursor.return_value.__enter__.return_value = self.cursor
         self.cursor.fetchone.return_value = {'locked': True}
         self.cursor.fetchall.return_value = [
-            {'lookup_key': 'pipettor', 'status': 'ready', 'profile': {'categories': ['Liquid handling']}},
+            {'lookup_key': 'pipettor', 'status': 'ready', 'profile': {'categories': ['Liquid handling'], 'programmable': True, 'is_liquid_handling_robot': True, 'robot_evidence': [{'url':'https://maker.example/manual', 'claim':'Programmable well transfers'}]}},
             {'lookup_key': 'imager', 'status': 'ready', 'profile': {'categories': ['Imaging']}},
+            {'lookup_key': 'washer', 'status': 'ready', 'profile': {'categories': ['Liquid handling'], 'programmable': True, 'is_liquid_handling_robot': False}},
             {'lookup_key': 'candidate', 'status': 'excluded', 'profile': {}},
         ]
         spec = importlib.util.spec_from_file_location('tested_admin_daily', ROOT / 'biobot/admin_console.py')
@@ -56,8 +57,8 @@ class DailyCatalogUpdateTests(unittest.TestCase):
                          ['liquid-handler-discovery', 'liquid-handler-catalog'])
 
     def test_manual_update_still_queues_all_instruments(self):
-        self.assertEqual(self.admin.update_device_database(1, 'test-only'), 3)
-        self.assertEqual(self.queued_keys(), ['pipettor', 'imager', 'candidate'])
+        self.assertEqual(self.admin.update_device_database(1, 'test-only'), 4)
+        self.assertEqual(self.queued_keys(), ['pipettor', 'imager', 'washer', 'candidate'])
         self.record_attempt.assert_any_call(self.cursor, 'liquid-handler-discovery', source='manual update')
         self.record_attempt.assert_any_call(self.cursor, 'liquid-handler-catalog', source='manual update')
 

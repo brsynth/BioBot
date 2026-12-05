@@ -224,6 +224,9 @@ def claim_profile(cursor, key, profile, refresh=False):
                     (target['lookup_key'],target['lookup_key']))
                 preserve_edits = cursor.fetchone() is not None
         merged = {**profile, **previous} if preserve_edits else {**previous, **profile}
+        for field in ('programmable', 'is_liquid_handling_robot', 'robot_evidence'):
+            if field in profile:
+                merged[field] = profile[field]
         profile = {**merged, 'identity': profile.get('identity') or previous.get('identity'),
                    'aliases': sorted(set(previous.get('aliases', []) + profile.get('aliases', []))), 'sources': evidence}
     profile['aliases'] = sorted({alias for member in matches.values() for alias in [member.get('requested_name'),member.get('device_name'),*(profile.get('aliases') or [])] if alias})
