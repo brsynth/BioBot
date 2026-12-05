@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v1.8.0-rc.11 (2026-12-05)
+
+### Bug Fixes
+
+- Show discovery progress only in admin Devices tab
+  ([`ff819a1`](https://github.com/brsynth/BioBot/commit/ff819a1f740778d95b1882f3b60608de18db18d5))
+
+
 ## v1.8.0-rc.10 (2026-12-05)
 
 ### Bug Fixes
