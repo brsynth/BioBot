@@ -420,9 +420,46 @@
     if (!box.children.length) box.appendChild(node('p', 'No matching devices. Discovered devices will appear here.'));
   }
   function renderDevices() {renderDeviceCards();}
+  let integrationRequestsSnapshot = null;
+  const integrationRequestDrafts = new Map();
+  async function refreshIntegrationRequests() {
+    const box=document.getElementById('admin-integration-requests');
+    if (!box) return;
+    try {
+      const requests=await api('/admin/devices/integration-requests');
+      const snapshot=JSON.stringify(requests);
+      if (snapshot===integrationRequestsSnapshot) return;
+      integrationRequestsSnapshot=snapshot;
+      box.replaceChildren();
+      if (!requests.length) {box.textContent='No integration requests.';return;}
+      const labels={pending:'Awaiting review',reviewing:'Checking evidence',integrated:'Integrated',declined:'Declined',not_verified:'Further evidence needed',failed:'Check failed'};
+      for (const request of requests) {
+        const row=card(request.device_name,`${labels[request.status] || request.status} · ${request.email || 'User'}`);
+        row.appendChild(node('p',request.reason));
+        if (request.reference_url) {
+          const link=node('a','Submitted documentation');
+          link.href=request.reference_url;link.target='_blank';link.rel='noopener noreferrer';row.appendChild(link);
+        }
+        if (request.review_note) row.appendChild(node('p',request.review_note,'admin-help'));
+        if (!['reviewing','integrated'].includes(request.status)) {
+          const note=field(row,'Review note',integrationRequestDrafts.get(request.id) || '', 'textarea');
+          note.maxLength=2000;
+          note.addEventListener('input',()=>integrationRequestDrafts.set(request.id,note.value));
+          const act=async action=>{
+            const result=await api(`/admin/devices/integration-requests/${request.id}`,'POST',{action,note:note.value});
+            integrationRequestDrafts.delete(request.id);
+            message(result.message);await refreshIntegrationRequests();await refreshDevices();
+          };
+          row.append(button('Recheck and integrate',()=>act('recheck')),button('Decline',()=>act('decline')));
+        }
+        box.appendChild(row);
+      }
+    } catch (error) {integrationRequestsSnapshot=null;box.textContent=error.message;}
+  }
   async function refreshDevices({quiet = false} = {}) {
     const [rows, state] = await Promise.all([api('/admin/devices'), api('/devices/catalog')]);
     renderCatalogProgress(state);
+    await refreshIntegrationRequests();
     if (quiet && JSON.stringify(rows) === JSON.stringify(deviceRows)) return;
     deviceRows = rows;
     const count = document.getElementById('admin-count-devices');

@@ -106,3 +106,11 @@ body.clean-shell:not(.landing) .app-banner .brand .bench-drop {animation-name:ch
   body.clean-shell:not(.landing) .app-banner .brand .bench-carriage,
   body.clean-shell:not(.landing) .app-banner .brand .bench-drop {animation:none}
 }
+
+/* Help opens below its summary without changing the centered composer height. */
+body.landing .getting-started {position:relative}
+body.landing .getting-started[open] > .getting-started-content {
+  position:absolute;top:calc(100% + 8px);left:0;right:0;z-index:4;
+  padding:12px 16px;border:1px solid var(--border-light);border-radius:10px;
+  background:var(--bg-elevated);box-shadow:var(--shadow-lg);
+}

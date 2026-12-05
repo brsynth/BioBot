@@ -132,6 +132,23 @@ class CatalogAdminTests(unittest.TestCase):
             cursor.execute('UPDATE device_catalog_build SET reset_requested=TRUE WHERE id=1')
         self.assertIn(b'id="maintenance-page"',self.client.get('/').data)
 
+    def test_ready_catalog_opens_without_a_discovery_completion_marker(self):
+        self.ready()
+        with self.connection() as conn, conn.cursor() as cursor:
+            cursor.execute("DELETE FROM app_settings WHERE key LIKE 'daily_task:liquid-handler-%'")
+        for status in ('pending','discovering','building','failed'):
+            with self.connection() as conn, conn.cursor() as cursor:
+                cursor.execute('UPDATE device_catalog_build SET status=%s,discovery_done=FALSE WHERE id=1',(status,))
+            state=self.client.get('/devices/catalog').get_json()
+            self.assertTrue(state['available'],state)
+            self.assertEqual(state['counts']['ready'],1)
+            self.assertEqual(state['history'],{})
+            self.assertNotIn(b'id="maintenance-page"',self.client.get('/').data)
+        with self.connection() as conn, conn.cursor() as cursor:
+            cursor.execute('UPDATE device_catalog_build SET reset_requested=TRUE WHERE id=1')
+        self.assertFalse(self.client.get('/devices/catalog').json['available'])
+        self.assertIn(b'id="maintenance-page"',self.client.get('/').data)
+
     def test_cli_grants_admin_by_email_without_changing_other_account_data(self):
         import admin
         with patch.object(admin,'get_db_connection',side_effect=self.connection):
@@ -362,6 +379,153 @@ class CatalogAdminTests(unittest.TestCase):
         self.geometry.assert_not_called()
         self.mirror.assert_not_called()
         self.assertEqual(self.admin.devices(), [])
+
+    def integration_request(self, user=2, name='Maker Model7'):
+        self.login(user)
+        response=self.client.post('/devices/integration-requests',json={
+            'device_name':name,'reason':'The official manual documents programmable source and destination well transfers.',
+            'reference_url':'https://manufacturer.example/manual'},headers=self.headers)
+        self.assertIn(response.status_code,(200,201),response.get_json())
+        return response.get_json()['request']['id']
+
+    def test_integration_request_is_private_deduplicated_and_does_not_prepare_device(self):
+        identifier=self.integration_request()
+        duplicate=self.integration_request()
+        self.assertEqual(identifier,duplicate)
+        self.assertEqual(self.client.get('/devices/integration-requests').json[0]['status'],'pending')
+        self.assertIsNone(self.catalog.find_device(PROFILE['name']))
+        self.profile.assert_not_called();self.geometry.assert_not_called()
+        self.assertEqual(self.client.get('/admin/devices/integration-requests').status_code,403)
+        self.login(3)
+        self.assertEqual(self.client.get('/devices/integration-requests').json,[])
+        self.login(1)
+        row=self.client.get('/admin/devices/integration-requests').json[0]
+        self.assertEqual(row['user_id'],2)
+        self.assertEqual(row['email'],'user@example.test')
+
+    def test_integration_request_validates_fields_and_requires_csrf(self):
+        self.login(2)
+        url='/devices/integration-requests'
+        self.assertEqual(self.client.post(url,json={}).status_code,403)
+        for data in ({}, {'device_name':'Maker 7','reason':'short'},
+                     {'device_name':'Maker 7','reason':'Detailed explanation','reference_url':'javascript:alert(1)'},
+                     {'device_name':'Maker 7','reason':'Detailed explanation','reference_url':'https://user:secret@example.com'},
+                     {'device_name':'Maker 7','reason':'Detailed explanation','reference_url':'https://[broken'},
+                     {'device_name':'x'*201,'reason':'Detailed explanation'}):
+            response=self.client.post(url,json=data,headers=self.headers)
+            self.assertEqual(response.status_code,400,response.json)
+        self.login(None)
+        self.assertEqual(self.client.get(url).status_code,403)
+
+    def test_scope_rejections_offer_integration_but_provider_errors_do_not(self):
+        from equipment_categories import DeviceScopeRejected
+        with patch.object(self.server,'_deck_request_context',return_value=('test-only',[])), \
+             patch.object(self.server,'dispatch_device',side_effect=DeviceScopeRejected('Maker Model7')):
+            response=self.client.post('/devices/validate',json={'device':'Maker Model7'})
+        self.assertEqual(response.status_code,400)
+        self.assertTrue(response.json['integration_request_allowed'])
+        self.assertEqual(response.json['integration_device'],'Maker Model7')
+        with patch.object(self.server,'_deck_request_context',return_value=('test-only',[])), \
+             patch.object(self.server,'dispatch_device',side_effect=ValueError('Provider returned malformed data')):
+            response=self.client.post('/devices/validate',json={'device':'Maker Model7'})
+        self.assertNotIn('integration_request_allowed',response.json)
+        key=self.queue()
+        self.profile.return_value['is_liquid_handling_robot']=False
+        self.catalog._integrate(key,'test-key')
+        progress=self.client.get('/devices/discovery/'+key)
+        self.assertTrue(progress.json['integration_request_allowed'])
+        with patch.object(self.server,'_deck_request_context',return_value=('test-only',[])):
+            response=self.client.post('/devices/validate',json={'device':'Maker Model7'})
+        self.assertTrue(response.json['integration_request_allowed'])
+
+    def test_admin_rechecks_submitted_evidence_and_integrates_only_after_verification(self):
+        identifier=self.integration_request()
+        self.login(1)
+        url=f'/admin/devices/integration-requests/{identifier}'
+        self.assertEqual(self.client.post(url,json={'action':'recheck'}).status_code,403)
+        with patch.object(self.server,'_deck_request_context',return_value=('test-only',[])), \
+             patch.object(self.catalog,'resume_device') as resume:
+            response=self.client.post(url,json={'action':'recheck','note':'Check the manual transfer controls.'},headers=self.headers)
+        self.assertEqual(response.status_code,202,response.json)
+        key=resume.call_args.args[0]
+        self.assertEqual(self.client.get('/admin/devices/integration-requests').json[0]['status'],'reviewing')
+        row=self.catalog.find_device(key)
+        self.assertEqual(row['review_context']['request_id'],identifier)
+        # Persisted context is consumed by the ordinary restart-safe preparation worker.
+        self.catalog._integrate(key,'test-key')
+        context=self.profile.call_args.kwargs['review_context']
+        self.assertEqual(context['reference_url'],'https://manufacturer.example/manual')
+        self.assertIn('source and destination',context['user_explanation'])
+        self.assertEqual(self.catalog.find_device(key)['status'],'ready')
+        self.assertIsNone(self.catalog.find_device(key)['review_context'])
+        self.login(2)
+        result=self.client.get('/devices/integration-requests').json[0]
+        self.assertEqual(result['status'],'integrated')
+        self.assertEqual(result['review_note'],'Check the manual transfer controls.')
+
+    def test_rejected_device_review_survives_startup_and_uses_new_evidence(self):
+        key=self.queue()
+        self.profile.return_value['is_liquid_handling_robot']=False
+        self.catalog._integrate(key,'test-key')
+        identifier=self.integration_request()
+        self.login(1)
+        with patch.object(self.server,'_deck_request_context',return_value=('test-only',[])), patch.object(self.catalog,'resume_device'):
+            self.client.post(f'/admin/devices/integration-requests/{identifier}',json={'action':'recheck'},headers=self.headers)
+        with self.connection() as conn, conn.cursor() as cursor:
+            self.catalog.init_catalog_tables(cursor)
+        row=self.catalog.find_device(key)
+        self.assertEqual(row['status'],'queued')
+        self.assertTrue(row['refresh_profile'])
+        self.assertEqual(row['review_context']['request_id'],identifier)
+        self.profile.return_value['is_liquid_handling_robot']=True
+        self.catalog._integrate(key,'test-key')
+        self.assertEqual(self.catalog.find_device(key)['status'],'ready')
+        self.login(2)
+        self.assertEqual(self.client.get('/devices/integration-requests').json[0]['status'],'integrated')
+
+    def test_catalog_cleanup_reopens_reviews_without_deleting_the_user_request(self):
+        identifier=self.integration_request()
+        self.login(1)
+        with patch.object(self.server,'_deck_request_context',return_value=('test-only',[])),patch.object(self.catalog,'resume_device'):
+            self.client.post(f'/admin/devices/integration-requests/{identifier}',json={'action':'recheck'},headers=self.headers)
+        self.admin.sanitize_device_database(1)
+        self.login(2)
+        row=self.client.get('/devices/integration-requests').json[0]
+        self.assertEqual(row['status'],'pending')
+        self.assertIsNone(row['device_job'])
+
+    def test_admin_recheck_cannot_override_missing_robot_evidence(self):
+        identifier=self.integration_request()
+        self.login(1)
+        with patch.object(self.server,'_deck_request_context',return_value=('test-only',[])), \
+             patch.object(self.catalog,'resume_device') as resume:
+            self.client.post(f'/admin/devices/integration-requests/{identifier}',json={'action':'recheck'},headers=self.headers)
+        key=resume.call_args.args[0]
+        self.profile.return_value['is_liquid_handling_robot']=False
+        self.catalog._integrate(key,'test-key')
+        self.geometry.assert_not_called()
+        self.assertEqual(self.catalog.find_device(key)['status'],'excluded')
+        self.login(2)
+        row=self.client.get('/devices/integration-requests').json[0]
+        self.assertEqual(row['status'],'not_verified')
+        self.assertIn('Official documentation',row['review_note'])
+
+    def test_admin_declines_with_explanation_and_requests_survive_sanitization(self):
+        identifier=self.integration_request()
+        self.login(2)
+        url=f'/admin/devices/integration-requests/{identifier}'
+        self.assertEqual(self.client.post(url,json={'action':'decline','note':'No robotic transfers'},headers=self.headers).status_code,403)
+        self.login(1)
+        self.assertEqual(self.client.post(url,json={'action':'decline'},headers=self.headers).status_code,400)
+        with patch.object(self.catalog,'resume_device') as resume:
+            response=self.client.post(url,json={'action':'decline','note':'The cited document covers a manual pipette.'},headers=self.headers)
+        self.assertEqual(response.status_code,200)
+        resume.assert_not_called()
+        self.admin.sanitize_device_database(1)
+        self.login(2)
+        row=self.client.get('/devices/integration-requests').json[0]
+        self.assertEqual(row['status'],'declined')
+        self.assertEqual(row['review_note'],'The cited document covers a manual pipette.')
 
     def test_sanitize_keeps_verified_robots_and_preserves_saved_work(self):
         key = self.ready()
@@ -1466,6 +1630,51 @@ class CatalogAdminTests(unittest.TestCase):
         history=self.client.get('/chats').get_json()
         self.assertEqual(history[0]['chat_id'],result['chat_id'])
         self.assertEqual(history[0]['preparation']['status'],'error')
+
+    def test_catalog_search_retries_a_transient_api_timeout(self):
+        import httpx
+        from openai import OpenAI
+        calls=[]
+        def respond(request):
+            calls.append(request)
+            if len(calls)==1:
+                raise httpx.ReadTimeout('Temporary timeout',request=request)
+            return httpx.Response(200,json={'id':'response-search','object':'response','created_at':0,'model':'test-model',
+                'output':[{'type':'message','id':'message-search','role':'assistant','status':'completed',
+                           'content':[{'type':'output_text','text':json.dumps({'devices':[],'next_query':''}),'annotations':[]}]}]})
+        with httpx.Client(transport=httpx.MockTransport(respond)) as http:
+            with patch.object(self.catalog,'OpenAI',side_effect=lambda **kwargs:OpenAI(**kwargs,http_client=http)):
+                self.catalog._bootstrap('test-key')
+        self.assertEqual(len(calls),2)
+        self.assertEqual(self.catalog.catalog_status()['status'],'complete')
+
+    def test_exhausted_catalog_timeout_preserves_progress_and_ready_device_access(self):
+        import httpx
+        from openai import OpenAI
+        key=self.ready()
+        calls=[]
+        before=self.catalog._read('SELECT id,layout FROM deck_templates ORDER BY id')
+        with self.connection() as conn, conn.cursor() as cursor:
+            cursor.execute("DELETE FROM app_settings WHERE key LIKE 'daily_task:liquid-handler-%'")
+            cursor.execute("UPDATE device_catalog_build SET rounds=1,next_query='saved continuation',target_count=150,discovery_done=FALSE WHERE id=1")
+        def respond(request):
+            calls.append(request)
+            raise httpx.ReadTimeout('Temporary timeout',request=request)
+        with httpx.Client(transport=httpx.MockTransport(respond)) as http:
+            with patch.object(self.catalog,'OpenAI',side_effect=lambda **kwargs:OpenAI(**kwargs,http_client=http)),self.assertLogs(self.catalog._log,level='WARNING') as logs:
+                self.catalog._bootstrap('test-key')
+        self.assertEqual(len(calls),3)
+        self.assertTrue(any('Saved ready devices remain available' in line for line in logs.output))
+        row=self.catalog._read('SELECT status,rounds,next_query,target_count,discovery_done FROM device_catalog_build WHERE id=1',one=True)
+        self.assertEqual((row['status'],row['rounds'],row['next_query'],row['target_count'],row['discovery_done']),('failed',1,'saved continuation',150,False))
+        self.assertEqual(self.catalog.job_status(key)['status'],'ready')
+        self.assertTrue(self.catalog.catalog_status()['available'])
+        self.assertNotIn(b'id="maintenance-page"',self.client.get('/').data)
+        self.assertEqual(self.catalog._read('SELECT id,layout FROM deck_templates ORDER BY id'),before)
+        with patch.object(self.catalog,'OpenAI'),patch.object(self.catalog,'_answer',return_value={'devices':[]}) as search:
+            self.catalog._bootstrap('test-key')
+        self.assertEqual(search.call_args.args[2]['continuation'],'saved continuation')
+        self.assertEqual(self.catalog.catalog_status()['status'],'complete')
 
     def test_device_verification_retries_transient_provider_overload(self):
         import httpx, json

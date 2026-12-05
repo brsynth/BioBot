@@ -106,7 +106,12 @@
     let data;
     try { data = await response.json(); }
     catch (_) { throw new Error(`Server error (${response.status}). Please try again.`); }  // e.g. an HTML error page
-    if (!response.ok) throw new Error(data.error || "Please try again.");
+    if (!response.ok) {
+      const error = new Error(data.error || "Please try again.");
+      error.integrationRequestAllowed = data.integration_request_allowed === true;
+      error.integrationDevice = data.integration_device;
+      throw error;
+    }
     return data;
   }
   const post = data => ({ method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) });
@@ -132,10 +137,11 @@
     window.setInspectorVisible?.(inspector.hidden);
   });
   function renderLandingQuestion() {
-    document.getElementById("landing-question").textContent = "Which programmable device would you like to use?";
+    document.getElementById("landing-question").textContent = "Which programmable liquid handling robot would you like to use?";
     userInputElem.setAttribute("aria-label", "Device manufacturer, model or description");
   }
   async function selectLandingDevice(name, trusted = false, prompt = name) {
+    window.deviceIntegrationRequests?.clear();
     landingSelection?.controller.abort();
     const selection = landingSelection = {name, controller:new AbortController()};
     landingChecking = true;
@@ -173,6 +179,7 @@
         return landingSelection === selection && opened ? ready : null;
       } catch (error) {
         if (landingSelection === selection && (timedOut || error.name !== "AbortError")) {
+          if (error.integrationRequestAllowed) window.deviceIntegrationRequests?.offer(error.integrationDevice || selection.name);
           status.classList.add("is-error");
           status.textContent = timedOut && selection.chatId
             ? "Device preparation continues in the background. Open History to follow it, or select the device again to retry."
@@ -192,6 +199,7 @@
   }
   function landing() {
     leaveProtocol();
+    window.deviceIntegrationRequests?.clear();
     window.floatingChat?.detach();
     window.setInspectorVisible?.(false);
     restoringDeck = false;
@@ -272,7 +280,12 @@
     const job = result.catalog_job;
     while (result.status !== "ready") {
       if (result.incomplete) return result;
-      if (["failed", "excluded"].includes(result.status)) throw Error(result.error || "Could not prepare this device. Please retry.");
+      if (["failed", "excluded"].includes(result.status)) {
+        const error = Error(result.error || "Could not prepare this device. Please retry.");
+        error.integrationRequestAllowed = result.integration_request_allowed === true;
+        error.integrationDevice = result.integration_device || result.name;
+        throw error;
+      }
       await onProgress(result.message || "This device is being added to the local database…", result);
       await new Promise((resolve, reject) => {
         if (options.signal.aborted) return reject(new DOMException("Aborted", "AbortError"));
