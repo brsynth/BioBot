@@ -709,7 +709,7 @@ def admin_update_device_database():
         api_key, _ = _deck_request_context({}, actor)
         count = update_device_database(actor, api_key)
         return jsonify({'success': True, 'queued': count,
-            'message': 'Checking existing equipment online and searching for new programmable instruments. Administrator corrections and saved decks are preserved.'}), 202
+            'message': 'Checking existing equipment online and searching the automatic device shortlist. Administrator corrections and saved decks are preserved.'}), 202
     except Busy as error:
         return jsonify({'error': str(error)}), 409
     except ValueError as error:
@@ -725,7 +725,7 @@ def admin_sanitize_device_database():
     try:
         count = sanitize_device_database(actor)
         return jsonify({'success': True, 'removed': count,
-            'message': f'Deleted {count} devices and their shared records from the database. Only verified programmable liquid handling robots remain. Saved user work is preserved.'})
+            'message': f'Deleted {count} devices and their shared records from the database. Incomplete automatic entries outside the shortlist were removed; ready robots and explicit user requests were retained. Saved user work is preserved.'})
     except Busy as error:
         return jsonify({'error': str(error)}), 409
     except ValueError as error:

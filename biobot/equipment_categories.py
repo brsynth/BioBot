@@ -65,8 +65,8 @@ integration interface alone is insufficient. Exclude manual/electronic handheld 
 fixed-head assisted pipettors without programmable source-to-destination transfers, media/Petri-dish
 fillers, bulk-only reagent dispensers, plate washers, pumps, and instruments whose primary function
 is measurement, imaging, thermal processing or other non-liquid-transfer work. Do not infer robotic
-liquid-transfer capability merely from dispensing or a Liquid handling category. Do not use a fixed
-brand/model whitelist. Require evidence for this exact physical model from official documentation."""
+liquid-transfer capability merely from dispensing or a Liquid handling category. On-demand support is based on documented capabilities; automatic discovery has a separate platform
+shortlist. Require evidence for this exact physical model from official documentation."""
 
 
 def is_liquid_handling_robot(profile):

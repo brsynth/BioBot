@@ -73,6 +73,11 @@ class CatalogAdminTests(unittest.TestCase):
                 (1,'admin@example.test','Admin','approved'), (2,'user@example.test','User',NULL),
                 (3,'owner@example.test','Owner','approved')""")
         conn.close()
+        # Most integration tests use a synthetic device; matching the real shortlist is tested separately.
+        self.automatic_policy = device_catalog.automatic_shortlisted
+        self.catalog_auto = patch.object(device_catalog,'automatic_shortlisted',return_value=True).start()
+        self.admin_auto = patch.object(admin_console,'automatic_shortlisted',return_value=True).start()
+        self.cleanup_policy = patch.object(admin_console,'incomplete_outside_shortlist',return_value=False).start()
         self.discover_profile = device_catalog.discover_profile
         self.profile = patch.object(device_catalog, 'discover_profile', return_value=copy.deepcopy(PROFILE)).start()
         self.mirror = patch.object(device_catalog, '_save_profile').start()
@@ -277,9 +282,9 @@ class CatalogAdminTests(unittest.TestCase):
             cursor.execute("INSERT INTO device_catalog_jobs(lookup_key,requested_name,status,profile) VALUES('rejected','Rejected candidate','failed',%s)",
                            (json.dumps({'categories':['Liquid handling']}),))
         with patch.dict(os.environ,{'BIOBOT_CATALOG_INITIAL_LIMIT':'1'}),patch.object(self.catalog,'OpenAI'), \
-             patch.object(self.catalog,'_answer',return_value={'devices':[{'name':PROFILE['name'],'source':'https://manufacturer.example/manual'}]}) as search:
+             patch.object(self.catalog,'_answer',side_effect=[{'devices':[{'name':PROFILE['name'],'source':'https://manufacturer.example/manual'}]},{'devices':[]}]) as search:
             self.catalog._bootstrap('test-key')
-        search.assert_called_once()
+        self.assertEqual(search.call_count,2)
         self.assertEqual(self.catalog.catalog_status()['counts']['ready'],1)
         self.assertEqual(self.catalog.job_status('rejected')['status'],'failed')
 
@@ -387,6 +392,94 @@ class CatalogAdminTests(unittest.TestCase):
         self.assertNotIn('Old reader',names)
         self.assertNotIn('Unverified candidate',names)
         self.assertIn('Maker Model7',names)
+
+    def real_automatic_scope(self):
+        from contextlib import ExitStack
+        from automatic_discovery import incomplete_outside_shortlist
+        stack=ExitStack()
+        stack.enter_context(patch.object(self.catalog,'automatic_shortlisted',self.automatic_policy))
+        stack.enter_context(patch.object(self.admin,'automatic_shortlisted',self.automatic_policy))
+        stack.enter_context(patch.object(self.admin,'incomplete_outside_shortlist',incomplete_outside_shortlist))
+        return stack
+
+    def test_automatic_search_ignores_outside_candidates_and_has_no_inventory_quota(self):
+        profile={**copy.deepcopy(PROFILE),'name':'Opentrons OT-2','device_id':'opentrons_ot2',
+                 'identity':{'manufacturer':'Opentrons','model':'OT-2','variant':''}}
+        self.profile.return_value=profile
+        answers=[{'devices':[{'name':'Agilent AssayMAP Bravo G5571AA','source':'https://manufacturer.example/other'},
+                             {'name':'Opentrons OT-2','source':'https://manufacturer.example/manual'}]}, {'devices':[]}]
+        with self.connection() as conn,conn.cursor() as cursor:
+            cursor.execute('UPDATE device_catalog_build SET target_count=1 WHERE id=1')
+        with self.real_automatic_scope(),patch.object(self.catalog,'OpenAI'),patch.object(self.catalog,'_answer',side_effect=answers) as search:
+            self.catalog._bootstrap('test-key')
+        self.assertIsNone(self.catalog.find_device('Agilent AssayMAP Bravo G5571AA'))
+        self.assertEqual(self.catalog.find_device('Opentrons OT-2')['status'],'ready')
+        self.assertEqual(search.call_count,2)
+        self.assertIn('ASSIST PLUS',search.call_args.args[1])
+        self.profile.assert_called_once()
+
+    def test_outside_shortlist_is_prepared_only_on_explicit_user_request(self):
+        name='Bio Molecular Systems Myra'
+        key=self.catalog.lookup_key(name)
+        self.profile.return_value={**copy.deepcopy(PROFILE),'name':name,'device_id':'bms_myra',
+                                   'identity':{'manufacturer':'Bio Molecular Systems','model':'Myra','variant':''}}
+        with self.connection() as conn,conn.cursor() as cursor:
+            cursor.execute("INSERT INTO device_catalog_jobs(lookup_key,requested_name) VALUES(%s,%s)",(key,name))
+        with self.real_automatic_scope():
+            self.catalog._integrate(key,'test-key',automatic=True)
+            self.profile.assert_not_called();self.geometry.assert_not_called()
+            with patch.object(self.catalog,'resume_device'):
+                self.catalog.request_device(name,'test-key')
+            self.catalog._integrate(key,'test-key',automatic=True)
+        self.assertEqual(self.catalog.find_device(name)['status'],'ready')
+        self.assertTrue(self.catalog.find_device(name)['on_demand'])
+
+    def test_startup_removes_only_incomplete_automatic_entries_outside_shortlist(self):
+        profile={**copy.deepcopy(PROFILE),'name':'Other Robotics Model1','device_id':'outsiderobot',
+                 'identity':{'manufacturer':'Other Robotics','model':'Model1','variant':''}}
+        shared=str(uuid.uuid4())
+        with self.connection() as conn,conn.cursor() as cursor:
+            for key,name,status,demand,device in [('outside','Other Robotics Model1','documentation_unavailable',False,'outsiderobot'),
+                                                    ('keptready','Other Robotics Model2','ready',False,'readyrobot'),
+                                                    ('userrequest','Other Robotics Model3','queued',True,'requestedrobot')]:
+                item={**profile,'name':name,'device_id':device,'identity':{**profile['identity'],'model':name.rsplit(' ',1)[-1]}}
+                cursor.execute("""INSERT INTO device_catalog_jobs(lookup_key,requested_name,device_name,device_id,status,on_demand,profile)
+                    VALUES(%s,%s,%s,%s,%s,%s,%s)""",(key,name,name,device,status,demand,json.dumps(item)))
+            cursor.execute("INSERT INTO device_catalog_jobs(lookup_key,requested_name) VALUES('shortlisted','Opentrons Flex')")
+            cursor.execute("INSERT INTO device_catalog_jobs(lookup_key,requested_name,canonical_key) VALUES('outsidealias','Other Robotics Model1 Alias','outside')")
+            cursor.execute("INSERT INTO device_catalog_aliases(alias_key,lookup_key) VALUES('aliasofremoved','outside')")
+            for identifier,device,name in [(shared,'outsiderobot','Other Robotics Model1'),(str(uuid.uuid4()),'readyrobot','Other Robotics Model2')]:
+                cursor.execute("INSERT INTO deck_templates(id,device_id,device_name,name,is_default,layout) VALUES(%s,%s,%s,'Saved default',TRUE,%s)",(identifier,device,name,json.dumps(LAYOUT)))
+            cursor.execute("INSERT INTO deck_protocols(user_id,code_hash,device_id,template_id,binding) VALUES(1,'olduserwork','outsiderobot',%s,'{}')",(shared,))
+        self.docs_prepared.return_value.add('Other Robotics Model2')
+        with self.real_automatic_scope(),self.connection() as conn,conn.cursor() as cursor:
+            self.catalog.init_catalog_tables(cursor)
+            self.catalog.init_catalog_tables(cursor)
+        self.assertIsNone(self.catalog.find_device('outside'))
+        self.assertIsNone(self.catalog.find_device('outsidealias'))
+        self.assertIsNone(self.catalog.find_device('aliasofremoved'))
+        self.assertEqual(self.catalog.find_device('keptready')['status'],'ready')
+        self.assertIsNotNone(self.catalog.find_device('userrequest'))
+        self.assertIsNotNone(self.catalog.find_device('shortlisted'))
+        with self.connection() as conn,conn.cursor() as cursor:
+            cursor.execute("SELECT t.owner_id,t.is_default FROM deck_protocols p JOIN deck_templates t ON p.template_id=t.id WHERE code_hash='olduserwork'")
+            self.assertEqual(cursor.fetchone(),(1,False))
+            cursor.execute('SELECT count(*) FROM deck_templates WHERE id=%s',(shared,))
+            self.assertEqual(cursor.fetchone()[0],0)
+
+    def test_sanitize_removes_incomplete_outside_robot_but_preserves_user_queue(self):
+        profile={**copy.deepcopy(PROFILE),'name':'Bio Molecular Systems Myra','device_id':'bmsmyra',
+                 'identity':{'manufacturer':'Bio Molecular Systems','model':'Myra','variant':''}}
+        with self.connection() as conn,conn.cursor() as cursor:
+            cursor.execute("""INSERT INTO device_catalog_jobs(lookup_key,requested_name,status,profile)
+                VALUES('outside','Bio Molecular Systems Myra','documentation_unavailable',%s)""",(json.dumps(profile),))
+            cursor.execute("INSERT INTO device_catalog_jobs(lookup_key,requested_name,on_demand) VALUES('requested','User supplied robot',TRUE)")
+            cursor.execute("INSERT INTO device_catalog_jobs(lookup_key,requested_name,status) VALUES('legacyready','Older ready robot','ready')")
+        with self.real_automatic_scope():
+            self.assertEqual(self.admin.sanitize_device_database(1),1)
+        self.assertIsNone(self.catalog.find_device('outside'))
+        self.assertIsNotNone(self.catalog.find_device('requested'))
+        self.assertEqual(self.catalog.find_device('legacyready')['status'],'ready')
 
     def test_new_automatic_liquid_handler_is_integrated(self):
         self.profile.return_value['features']=['Liquid handling']
@@ -518,7 +611,7 @@ class CatalogAdminTests(unittest.TestCase):
         self.login(2)
         self.assertEqual(self.client.get('/devices/integration-requests').json[0]['status'],'integrated')
 
-    def test_catalog_cleanup_reopens_reviews_without_deleting_the_user_request(self):
+    def test_catalog_cleanup_preserves_explicit_integration_reviews(self):
         identifier=self.integration_request()
         self.login(1)
         with patch.object(self.server,'_deck_request_context',return_value=('test-only',[])),patch.object(self.catalog,'resume_device'):
@@ -526,8 +619,8 @@ class CatalogAdminTests(unittest.TestCase):
         self.admin.sanitize_device_database(1)
         self.login(2)
         row=self.client.get('/devices/integration-requests').json[0]
-        self.assertEqual(row['status'],'pending')
-        self.assertIsNone(row['device_job'])
+        self.assertEqual(row['status'],'reviewing')
+        self.assertIsNotNone(row['device_job'])
 
     def test_admin_recheck_cannot_override_missing_robot_evidence(self):
         identifier=self.integration_request()
@@ -1387,9 +1480,9 @@ class CatalogAdminTests(unittest.TestCase):
         with patch.dict(os.environ,{'BIOBOT_CATALOG_INITIAL_LIMIT':'1'}):
             response=self.client.post('/admin/devices/update',json={},headers=self.headers)
             self.assertEqual(response.status_code,202)
-            with patch.object(self.catalog,'OpenAI'),patch.object(self.catalog,'_answer',return_value={'devices':[{'name':'Maker Model70','source':'https://manufacturer.example/model70'}]}) as search:
+            with patch.object(self.catalog,'OpenAI'),patch.object(self.catalog,'_answer',side_effect=[{'devices':[{'name':'Maker Model70','source':'https://manufacturer.example/model70'}]},{'devices':[]}]) as search:
                 self.catalog._bootstrap('test-key')
-        search.assert_called_once()
+        self.assertEqual(search.call_count,2)
         self.assertEqual(len(self.admin.devices()),2)
         self.assertEqual(self.catalog.catalog_status()['counts']['ready'],2)
 
