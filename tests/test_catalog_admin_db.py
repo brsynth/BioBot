@@ -13,6 +13,7 @@ from unittest.mock import Mock, patch
 import uuid
 
 PROFILE = {'identity':{'manufacturer':'Maker','model':'Model7','variant':''}, 'aliases':[], 'programmable': True, 'name': 'Maker Model7', 'device_id': 'maker_model7',
+           'is_liquid_handling_robot': True, 'robot_evidence': [{'url':'https://manufacturer.example/manual','claim':'Programmable transfers between source and destination wells with user-selected volumes'}],
            'output_type': 'Command file', 'output_format': 'commands', 'file_extension': '.cmd',
            'programming_interface': 'Documented method import', 'features': ['measurement'],
            'constraints': [{'description': 'Increment of 2.5 nL', 'unit': 'nL', 'multiple_of': 2.5}],
@@ -298,6 +299,7 @@ class CatalogAdminTests(unittest.TestCase):
         self.assertEqual(self.profile.call_count, 1)
 
     def test_automatic_non_liquid_candidate_is_excluded_before_workspace_preparation(self):
+        self.profile.return_value['is_liquid_handling_robot'] = False
         conn=self.connection()
         with conn,conn.cursor() as cursor:
             cursor.execute("INSERT INTO device_catalog_jobs(lookup_key,requested_name) VALUES('legacycandidate','Maker Model7')")
@@ -306,24 +308,19 @@ class CatalogAdminTests(unittest.TestCase):
             self.catalog._integrate('legacycandidate','test-key',automatic=True)
         row=self.catalog.find_device('legacycandidate')
         self.assertEqual(row['status'],'excluded')
-        self.assertTrue(any('outside liquid handling' in line for line in captured.output))
+        self.assertTrue(any('outside programmable liquid handling robot scope' in line for line in captured.output))
         self.geometry.assert_not_called();self.mirror.assert_not_called()
         self.assertEqual(self.admin.devices(),[])
         self.assertEqual(self.client.get('/devices/equipment').json,[])
-        # Explicitly selecting the same instrument promotes it out of the excluded automatic queue.
-        with patch.object(self.catalog,'resume_device'):
-            selected=self.catalog.request_device('legacycandidate','test-key')
-        self.assertEqual(selected['status'],'queued')
-        self.assertTrue(self.catalog.find_device('legacycandidate')['on_demand'])
-        self.catalog._integrate('legacycandidate','test-key',automatic=True)
-        self.assertEqual(self.catalog.job_status('legacycandidate')['status'],'ready')
-        self.geometry.assert_called_once()
+        # A cached/user request cannot promote an out-of-scope instrument.
+        with self.assertRaisesRegex(ValueError, 'Only programmable liquid handling robots'):
+            self.catalog.request_device('legacycandidate','test-key')
 
     def test_old_automatic_inventory_is_retired_but_requested_devices_remain(self):
         self.ready()
         with self.connection() as conn, conn.cursor() as cursor:
             cursor.execute("INSERT INTO device_catalog_jobs(lookup_key,requested_name,status,profile) VALUES(%s,%s,'ready',%s)",
-                           ('oldreader','Old reader',json.dumps(PROFILE)))
+                           ('oldreader','Old reader',json.dumps({**PROFILE,'is_liquid_handling_robot':False})))
             liquid = {**PROFILE, 'categories':['Liquid handling']}
             cursor.execute("INSERT INTO device_catalog_jobs(lookup_key,requested_name,status,profile) VALUES(%s,%s,'ready',%s)",
                            ('oldliquidhandler','Old liquid handler',json.dumps(liquid)))
@@ -353,25 +350,122 @@ class CatalogAdminTests(unittest.TestCase):
         with patch.object(self.catalog,'OpenAI'),patch.object(self.catalog,'_answer',return_value={'devices':[]}) as search:
             self.catalog._bootstrap('test-key')
         instructions=search.call_args.args[1]
-        self.assertIn('only programmable liquid handlers',instructions)
+        self.assertIn('only programmable liquid handling robots',instructions)
         self.assertIn('native function',instructions)
         self.assertEqual(self.catalog.catalog_status()['status'],'complete')
 
-    def test_on_demand_non_liquid_device_is_verified_registered_and_documented(self):
-        with patch.object(self.server,'_deck_request_context',return_value=('test-key',None)), \
-             patch.object(self.server,'dispatch_device',return_value={'name':PROFILE['name'],'device_id':PROFILE['device_id']}), \
-             patch.object(self.catalog,'resume_device'),patch('documentation_index.preload_documentation') as docs:
-            pending=self.client.post('/devices/validate',json={'device':PROFILE['name']})
-            self.assertEqual(pending.status_code,202)
-            self.catalog._integrate(pending.json['catalog_job'],'test-key')
-            ready=self.client.post('/devices/validate',json={'device':PROFILE['name']})
-        self.assertEqual(ready.status_code,200)
-        self.assertEqual(ready.json['status'],'ready')
+    def test_on_demand_non_liquid_device_is_excluded_before_workspace_preparation(self):
+        self.profile.return_value['is_liquid_handling_robot'] = False
+        key = self.queue()
+        self.catalog._integrate(key, 'test-key')
+        self.assertEqual(self.catalog.find_device(key)['status'], 'excluded')
+        self.geometry.assert_not_called()
+        self.mirror.assert_not_called()
+        self.assertEqual(self.admin.devices(), [])
+
+    def test_sanitize_keeps_verified_robots_and_preserves_saved_work(self):
+        key = self.ready()
+        unsupported = {**PROFILE, 'is_liquid_handling_robot': False}
+        with self.connection() as conn, conn.cursor() as cursor:
+            cursor.execute("""INSERT INTO device_catalog_jobs
+                (lookup_key,requested_name,device_id,status,profile,on_demand)
+                VALUES('mediajet','MEDIAJET','mediajet','ready',%s,TRUE),
+                      ('unverified','Legacy unverified',NULL,'queued',NULL,FALSE)""", (json.dumps(unsupported),))
+            cursor.execute("INSERT INTO device_catalog_jobs(lookup_key,requested_name,canonical_key) VALUES('mediajetalias','Media filler','mediajet')")
+            cursor.execute("SELECT count(*) FROM deck_templates")
+            decks_before = cursor.fetchone()[0]
+            cursor.execute("SELECT count(*) FROM chat_names")
+            chats_before = cursor.fetchone()[0]
+        response = self.client.post('/admin/devices/sanitize',json={},headers=self.headers)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json['removed'], 2)
+        self.assertIsNone(self.catalog.find_device('mediajet'))
+        self.assertIsNone(self.catalog.find_device('mediajetalias'))
+        self.assertEqual(self.catalog.find_device(key)['status'], 'ready')
+        self.assertEqual(self.client.post('/admin/devices/sanitize',json={},headers=self.headers).json['removed'],0)
+        with self.connection() as conn, conn.cursor() as cursor:
+            cursor.execute("SELECT count(*) FROM deck_templates")
+            self.assertEqual(cursor.fetchone()[0], decks_before)
+            cursor.execute("SELECT count(*) FROM chat_names")
+            self.assertEqual(cursor.fetchone()[0], chats_before)
+            cursor.execute("SELECT count(*) FROM admin_audit WHERE action='sanitize_device_database'")
+            self.assertEqual(cursor.fetchone()[0], 2)
+
+    def test_sanitize_deletes_related_db_records_and_snapshots_used_defaults(self):
+        import handlers
+        key = self.ready()
+        shared, private = str(uuid.uuid4()), str(uuid.uuid4())
+        rejected = {**PROFILE, 'name':'MEDIAJET', 'device_id':'mediajet', 'is_liquid_handling_robot':False}
+        handlers._save_handlers({PROFILE['device_id']:PROFILE, 'mediajet':rejected,
+                                 'mediajet_old':{'canonical_device_id':'mediajet'}})
+        with self.connection() as conn, conn.cursor() as cursor:
+            cursor.execute("""INSERT INTO device_catalog_jobs(lookup_key,requested_name,device_id,status,profile)
+                VALUES('mediajet','MEDIAJET','mediajet','excluded',%s)""",(json.dumps(rejected),))
+            cursor.execute("""INSERT INTO device_catalog_jobs(lookup_key,requested_name,device_id,canonical_key)
+                VALUES('mediajetold','MEDIAJET old','mediajet_old','mediajet')""")
+            cursor.execute("INSERT INTO device_catalog_aliases(alias_key,lookup_key) VALUES('filler','mediajet')")
+            cursor.execute("INSERT INTO device_identity_merges(source_key,target_key,previous_record) VALUES('mediajetold','mediajet','{}')")
+            cursor.execute("""INSERT INTO deck_templates(id,device_id,device_name,name,is_default,layout)
+                VALUES(%s,'mediajet','MEDIAJET','Shared media filler',TRUE,%s)""",(shared,json.dumps(LAYOUT)))
+            cursor.execute("""INSERT INTO deck_templates(id,device_id,device_name,name,owner_id,published,parent_id,layout)
+                VALUES(%s,'mediajet','MEDIAJET','Personal media filler',1,TRUE,%s,%s)""",(private,shared,json.dumps(LAYOUT)))
+            cursor.execute("INSERT INTO deck_protocols(user_id,code_hash,device_id,template_id,binding) VALUES(1,'savedhash','mediajet',%s,'{}')",(shared,))
+            cursor.execute("INSERT INTO chat_names(chat_id,user_id,name,device_job) VALUES('oldwork',1,'Saved work','mediajet')")
+            cursor.execute("""INSERT INTO deck_catalogs(platform_key,position_type,catalog)
+                VALUES('mediajet','labware','{}'),('mediajet:position:abcd','labware','{}'),('makermodel7','labware','{}')""")
+        self.assertEqual(self.admin.sanitize_device_database(1),1)
+        self.assertEqual(set(handlers.load_handlers_config()),{PROFILE['device_id']})
+        self.assertEqual(self.catalog.find_device(key)['status'],'ready')
+        for name in ('mediajet','mediajetold','filler'):
+            self.assertIsNone(self.catalog.find_device(name))
+        with self.connection() as conn,conn.cursor() as cursor:
+            cursor.execute("SELECT count(*) FROM device_identity_merges")
+            self.assertEqual(cursor.fetchone()[0],0)
+            cursor.execute("SELECT count(*) FROM deck_templates WHERE id=%s",(shared,))
+            self.assertEqual(cursor.fetchone()[0],0)
+            cursor.execute("SELECT t.owner_id,t.is_default,t.layout FROM deck_protocols p JOIN deck_templates t ON t.id=p.template_id WHERE code_hash='savedhash'")
+            owner,default,layout=cursor.fetchone()
+            self.assertEqual((owner,default,layout),(1,False,LAYOUT))
+            cursor.execute("SELECT published,parent_id FROM deck_templates WHERE id=%s",(private,))
+            self.assertEqual(cursor.fetchone(),(False,None))
+            cursor.execute("SELECT device_job FROM chat_names WHERE chat_id='oldwork'")
+            self.assertIsNone(cursor.fetchone()[0])
+            cursor.execute("SELECT platform_key FROM deck_catalogs")
+            self.assertEqual(cursor.fetchall(),[('makermodel7',)])
+        self.assertEqual(self.admin.sanitize_device_database(1),0)
+
+    def test_sanitize_rolls_back_db_when_profile_cleanup_fails(self):
+        rejected={**PROFILE, 'is_liquid_handling_robot':False}
+        with self.connection() as conn,conn.cursor() as cursor:
+            cursor.execute("INSERT INTO device_catalog_jobs(lookup_key,requested_name,device_id,profile) VALUES('mediajet','MEDIAJET','mediajet',%s)",(json.dumps(rejected),))
+        with patch('handlers.load_handlers_config',return_value={'mediajet':rejected}),patch('handlers._save_handlers',return_value=False):
+            with self.assertRaisesRegex(ValueError,'sanitization was cancelled'):
+                self.admin.sanitize_device_database(1)
+        self.assertIsNotNone(self.catalog.find_device('mediajet'))
+
+    def test_sanitize_requires_admin_csrf_and_refuses_active_builds(self):
+        url = '/admin/devices/sanitize'
+        self.assertEqual(self.client.post(url,json={}).status_code,403)
+        self.login(2)
+        self.assertEqual(self.client.post(url,json={},headers=self.headers).status_code,403)
+        self.login(1)
+        conn = self.connection()
+        try:
+            with conn.cursor() as cursor:
+                cursor.execute("SELECT pg_advisory_lock(hashtextextended('catalog-bootstrap',0))")
+            self.assertEqual(self.client.post(url,json={},headers=self.headers).status_code,409)
+        finally:
+            conn.close()
+
+    def test_legacy_scope_is_reverified_before_cached_device_is_ready(self):
+        key = self.ready()
+        with self.connection() as conn, conn.cursor() as cursor:
+            cursor.execute("UPDATE device_catalog_jobs SET profile=profile-'is_liquid_handling_robot'-'robot_evidence' WHERE lookup_key=%s",(key,))
+        self.assertEqual(self.catalog.job_status(key)['status'], 'queued')
+        self.profile.reset_mock()
+        self.catalog._integrate(key, 'test-key')
         self.profile.assert_called_once()
-        saved=self.catalog.find_device(PROFILE['name'])['profile']
-        self.assertTrue(saved['programmable'])
-        self.assertNotIn('Liquid handling',saved['categories'])
-        docs.assert_called_once_with(PROFILE['name'],'test-key',check_updates=False)
+        self.assertEqual(self.catalog.job_status(key)['status'], 'ready')
 
     def test_startup_skips_completed_discovery_but_resumes_pending_work(self):
         with self.connection() as conn, conn.cursor() as cursor:
@@ -1204,8 +1298,8 @@ class CatalogAdminTests(unittest.TestCase):
         resume.assert_not_called()
         self.geometry.assert_not_called()
         suggestions = self.client.get('/devices/equipment?series=1').get_json()
-        self.assertEqual(suggestions[0]['kind'], 'family')
-        self.assertEqual([member['name'] for member in suggestions[0]['members']], data['options'])
+        # Unverified families are navigation suggestions, not supported physical devices.
+        self.assertEqual(suggestions, [])
 
     def test_legacy_family_error_becomes_choices_without_online_rediscovery(self):
         key = self.queue('Maker Old Family')

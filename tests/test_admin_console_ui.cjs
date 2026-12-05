@@ -436,3 +436,25 @@ test('uploaded survey scripts show their provenance and hide attachment storage 
   assert.match(w.text(w.get('admin-survey')),/generation date unverified/);
   assert.doesNotMatch(w.text(w.get('admin-survey')),/Protocol definition|1970/);
 });
+
+
+test('Sanitize confirms scope, sends protected cleanup and refreshes devices', async()=>{
+  const w=setup();
+  await w.context.window.adminConsole.open();
+  let confirmations=0;
+  w.context.confirm=message=>{confirmations++;assert.match(message,/unverified/);return false;};
+  await w.get('admin-sanitize-db').events.click();
+  assert.equal(w.calls.filter(call=>call.url==='/admin/devices/sanitize').length,0);
+  w.context.confirm=()=>true;
+  w.context.fetch=async(url, options)=>{
+    w.calls.push({url,options});
+    return {ok:true,json:async()=>url==='/admin/devices/sanitize' ? {success:true,removed:2,message:'Removed 2 devices.'} : []};
+  };
+  await w.get('admin-sanitize-db').events.click();
+  const request=w.calls.find(call=>call.url==='/admin/devices/sanitize');
+  assert.equal(request.options.method,'POST');
+  assert.equal(request.options.headers['X-CSRF-Token'],'csrf');
+  assert.equal(w.get('admin-sanitize-db').disabled,false);
+  assert.ok(w.calls.some(call=>call.url==='/admin/devices'));
+  assert.equal(confirmations,1);
+});

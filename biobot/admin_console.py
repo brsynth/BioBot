@@ -1,5 +1,5 @@
 """Validated account and device maintenance; callers enforce administrator access."""
-from equipment_categories import categories_for, clean_categories
+from equipment_categories import categories_for, clean_categories, is_liquid_handling_robot
 
 import json
 import os
@@ -147,9 +147,12 @@ def devices():
     result, seen = [], set()
     layout_ids = {row['device_id'] for row in layouts}
     for row in jobs:
-        if not row['on_demand'] and categories_for(row['profile'] or {})[:1] != ['Liquid handling']:
+        if row['device_id']:
+            seen.add(row['device_id'])
+        verified_profile = _local_profile(row['device_id'], profiles, row['profile'])
+        if not is_liquid_handling_robot(verified_profile):
             continue
-        profile = {} if row['reset_layout'] else _local_profile(row['device_id'], profiles, row['profile'])
+        profile = {} if row['reset_layout'] else verified_profile
         result.append({'key': row['lookup_key'], 'device_id': row['device_id'], 'device_name': row['device_name'] or row['requested_name'],
                        'identity': profile.get('identity') or {}, 'has_layout': row['device_id'] in layout_ids, 'status': row['status'], 'features': profile.get('features', []), 'search_terms': profile.get('search_terms', []), 'categories': categories_for(profile), 'constraints': profile.get('constraints', []),
                        'output_type': profile.get('output_type', ''), 'output_format': profile.get('output_format', ''), 'error': row['error'], 'clarification': family_clarification(row)})
@@ -159,6 +162,8 @@ def devices():
         if row['device_id'] in seen:
             continue
         profile = _local_profile(row['device_id'], profiles)
+        if not is_liquid_handling_robot(profile):
+            continue
         result.append({'key': lookup_key(row['device_name']), 'device_id': row['device_id'], 'device_name': row['device_name'],
                        'identity': profile.get('identity') or {}, 'has_layout': True, 'status': 'local', 'features': profile.get('features', []), 'search_terms': profile.get('search_terms', []), 'categories': categories_for(profile), 'constraints': profile.get('constraints', []),
                        'output_type': profile.get('output_type', ''), 'output_format': profile.get('output_format', ''), 'error': None})
@@ -270,7 +275,7 @@ def update_device_database(actor, api_key, liquid_handlers_only=False, recheck_e
             devices = cursor.fetchall()
             if liquid_handlers_only:
                 devices = [row for row in devices
-                           if categories_for(row['profile'] or {})[:1] == ['Liquid handling']]
+                           if is_liquid_handling_robot(row['profile'])]
             keys = [row['lookup_key'] for row in devices] if recheck_existing else []
             for key in keys:
                 cursor.execute('SELECT pg_try_advisory_xact_lock(hashtextextended(%s,0)) AS locked', ('catalog-device:' + key,))
@@ -281,7 +286,7 @@ def update_device_database(actor, api_key, liquid_handlers_only=False, recheck_e
                     status=CASE WHEN status='ready' THEN status ELSE 'queued' END
                     WHERE canonical_key IS NULL AND lookup_key=ANY(%s)""", (keys,))
             new_limit = max(0,int(os.environ.get('BIOBOT_CATALOG_INITIAL_LIMIT','50')))
-            target = sum(row['status'] == 'ready' and categories_for(row['profile'] or {})[:1] == ['Liquid handling'] for row in devices) + new_limit if new_limit else 0
+            target = sum(row['status'] == 'ready' and is_liquid_handling_robot(row['profile']) for row in devices) + new_limit if new_limit else 0
             cursor.execute("""UPDATE device_catalog_build SET status='pending',discovery_done=FALSE,
                 next_query='',rounds=0,target_count=%s,updated_at=NOW() WHERE id=1""",(target,))
             from daily_tasks import record_attempt
@@ -296,6 +301,107 @@ def update_device_database(actor, api_key, liquid_handlers_only=False, recheck_e
         conn.close()
     start_catalog(api_key,force=True)
     return len(keys)
+
+
+def sanitize_device_database(actor):
+    """Delete out-of-scope shared records, preserving users' private protocol layouts."""
+    from handlers import load_handlers_config, _save_handlers
+    import uuid
+    conn = get_db_connection()
+    removed_profiles = {}
+    registry_changed = False
+    try:
+        with conn, conn.cursor(cursor_factory=RealDictCursor) as cursor:
+            for lock in ('catalog-reset', 'catalog-bootstrap', 'catalog-identity-registry'):
+                cursor.execute('SELECT pg_try_advisory_xact_lock(hashtextextended(%s,0)) AS locked', (lock,))
+                if not cursor.fetchone()['locked']:
+                    raise Busy('Device discovery is running. Wait for it to finish before sanitizing the catalog.')
+            profiles = load_handlers_config()
+            cursor.execute('SELECT * FROM device_catalog_jobs WHERE canonical_key IS NULL FOR UPDATE')
+            jobs = cursor.fetchall()
+            rejected = [row for row in jobs
+                        if not is_liquid_handling_robot(_local_profile(row['device_id'], profiles, row['profile']))]
+            keys = [row['lookup_key'] for row in rejected]
+            cursor.execute("""WITH RECURSIVE removed AS (
+                SELECT lookup_key,device_id FROM device_catalog_jobs WHERE lookup_key=ANY(%s)
+                UNION SELECT j.lookup_key,j.device_id FROM device_catalog_jobs j
+                JOIN removed r ON j.canonical_key=r.lookup_key
+            ) SELECT lookup_key,device_id FROM removed""", (keys,))
+            removed_jobs = cursor.fetchall()
+            keys = [row['lookup_key'] for row in removed_jobs]
+            for key in keys:
+                cursor.execute('SELECT pg_try_advisory_xact_lock(hashtextextended(%s,0)) AS locked',
+                               ('catalog-device:' + key,))
+                if not cursor.fetchone()['locked']:
+                    raise Busy('A device is being prepared. Wait for it to finish before sanitizing the catalog.')
+            # Protocol generation may still reference a shared default; do not remove it mid-run.
+            cursor.execute("SELECT id::text FROM chat_runs WHERE status='running'")
+            for run in cursor.fetchall():
+                cursor.execute('SELECT pg_try_advisory_xact_lock(hashtextextended(%s,0)) AS locked',
+                               ('chat-run:' + run['id'],))
+                if not cursor.fetchone()['locked']:
+                    raise Busy('A protocol is being prepared. Wait for it to finish before sanitizing the catalog.')
+            identifiers = {row['device_id'] for row in removed_jobs if row['device_id']}
+            known_ids = {row['device_id'] for row in [*jobs, *removed_jobs] if row['device_id']}
+            cursor.execute('SELECT device_id,device_name FROM deck_templates WHERE is_default')
+            orphan_ids = {row['device_id'] for row in cursor.fetchall()
+                          if row['device_id'] not in known_ids
+                          and not is_liquid_handling_robot(_local_profile(row['device_id'], profiles))}
+            identifiers |= orphan_ids
+            # Database verification takes precedence over older cached handler metadata.
+            cursor.execute('SELECT device_id FROM device_catalog_jobs WHERE NOT (lookup_key=ANY(%s)) AND device_id IS NOT NULL', (keys,))
+            retained_ids = {row['device_id'] for row in cursor.fetchall()}
+            # Remove unsupported handler-only entries as well as aliases of rejected models.
+            for identifier, profile in profiles.items():
+                canonical_id = profile.get('canonical_device_id')
+                if (identifier in identifiers or canonical_id in identifiers
+                        or (identifier not in retained_ids and canonical_id not in retained_ids
+                            and not is_liquid_handling_robot(profile))):
+                    removed_profiles[identifier] = profile
+            identifiers |= set(removed_profiles)
+            ids = sorted(identifiers)
+            cursor.execute("""SELECT DISTINCT p.user_id,t.id,t.device_id,t.device_name,t.name,t.layout
+                FROM deck_protocols p JOIN deck_templates t ON t.id=p.template_id
+                WHERE t.is_default AND t.device_id=ANY(%s)""", (ids,))
+            for template in cursor.fetchall():
+                snapshot = str(uuid.uuid4())
+                cursor.execute("""INSERT INTO deck_templates(id,device_id,device_name,name,owner_id,layout)
+                    VALUES(%s,%s,%s,%s,%s,%s)""", (snapshot,template['device_id'],template['device_name'],
+                    template['name'] + ' (saved snapshot)',template['user_id'],Json(template['layout'])))
+                cursor.execute('UPDATE deck_protocols SET template_id=%s WHERE user_id=%s AND template_id=%s',
+                               (snapshot,template['user_id'],template['id']))
+            cursor.execute('DELETE FROM deck_templates WHERE is_default AND device_id=ANY(%s)', (ids,))
+            cursor.execute('UPDATE deck_templates SET published=FALSE WHERE device_id=ANY(%s)', (ids,))
+            # Keep hardware caches only for documented, in-scope devices, including their aliases.
+            retained = [row for row in jobs if row['lookup_key'] not in keys]
+            names = {name for row in retained for name in
+                     [row['device_id'],row['device_name'],row['requested_name'],*((row['profile'] or {}).get('aliases') or [])] if name}
+            names.update(name for identifier, profile in profiles.items() if identifier not in removed_profiles
+                         for name in [identifier,profile.get('name'),*(profile.get('aliases') or [])] if name)
+            platform_keys = {re.sub(r'[\s_-]', '', name.strip().casefold()) for name in names}
+            cursor.execute('SELECT platform_key,position_type FROM deck_catalogs')
+            for entry in cursor.fetchall():
+                if entry['platform_key'].split(':position:',1)[0] not in platform_keys:
+                    cursor.execute('DELETE FROM deck_catalogs WHERE platform_key=%s AND position_type=%s',
+                                   (entry['platform_key'],entry['position_type']))
+            cursor.execute('DELETE FROM device_catalog_aliases WHERE lookup_key=ANY(%s)', (keys,))
+            cursor.execute('DELETE FROM device_identity_merges WHERE source_key=ANY(%s) OR target_key=ANY(%s)', (keys,keys))
+            cursor.execute('UPDATE chat_names SET device_job=NULL,device_job_seen=TRUE WHERE device_job=ANY(%s)', (keys,))
+            cursor.execute('DELETE FROM device_catalog_jobs WHERE lookup_key=ANY(%s)', (keys,))
+            if removed_profiles:
+                if not _save_handlers({}, delete_ids=list(removed_profiles)):
+                    raise ValueError('Could not remove the device profiles; sanitization was cancelled.')
+                registry_changed = True
+            audit(cursor, actor, 'sanitize_device_database', 'catalog',
+                  ['robot_scope', 'devices', 'aliases', 'profiles', 'hardware_catalogs', 'shared_decks'])
+        orphan_ids |= set(removed_profiles) - known_ids
+        return len(rejected) + len(orphan_ids)
+    except Exception:
+        if registry_changed:
+            _save_handlers(removed_profiles)
+        raise
+    finally:
+        conn.close()
 
 
 def reset_device_database(actor, api_key):

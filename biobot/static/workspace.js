@@ -272,7 +272,7 @@
     const job = result.catalog_job;
     while (result.status !== "ready") {
       if (result.incomplete) return result;
-      if (result.status === "failed") throw Error(result.error || "Could not prepare this device. Please retry.");
+      if (["failed", "excluded"].includes(result.status)) throw Error(result.error || "Could not prepare this device. Please retry.");
       await onProgress(result.message || "This device is being added to the local database…", result);
       await new Promise((resolve, reject) => {
         if (options.signal.aborted) return reject(new DOMException("Aborted", "AbortError"));

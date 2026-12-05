@@ -115,14 +115,14 @@ class DispatchTests(unittest.TestCase):
         client.with_options.return_value = client
         with patch.object(engine, "get_openai_client", return_value=client):
             for accepted in (False, "true", None):
-                client.responses.create.return_value.output_text = json.dumps({"is_liquid_handler": accepted, "name": "Invented device", "device_id": "invented", "message": "Enter a liquid handler model."})
+                client.responses.create.return_value.output_text = json.dumps({"is_liquid_handling_robot": accepted, "name": "Invented device", "device_id": "invented", "message": "Enter a liquid handler model."})
                 with self.assertRaisesRegex(ValueError, "liquid handler"):
                     engine.dispatch_device("unrelated equipment", [], "key")
 
     def test_device_dispatch_normalizes_a_valid_model_using_the_dispatch_model(self):
         client = Mock()
         client.with_options.return_value = client
-        client.responses.create.return_value.output_text = json.dumps({"is_liquid_handler": True, "device_id": "robot_xyz", "name": "Robot XYZ", "manufacturer": "Robot", "model": "XYZ"})
+        client.responses.create.return_value.output_text = json.dumps({"is_liquid_handling_robot": True, "device_id": "robot_xyz", "name": "Robot XYZ", "manufacturer": "Robot", "model": "XYZ"})
         known = [{"device_id": "robot_xyz", "name": "Robot XYZ"}]
         with patch.object(engine, "get_openai_client", return_value=client):
             self.assertEqual(engine.dispatch_device("robot xyz", known, "key"), known[0])
@@ -132,7 +132,7 @@ class DispatchTests(unittest.TestCase):
         client = Mock()
         client.with_options.return_value = client
         client.responses.create.return_value.output_text = json.dumps({
-            "status": "incomplete", "is_liquid_handler": False,
+            "status": "incomplete", "is_liquid_handling_robot": False,
             "manufacturer": "Maker", "model": None, "message": "Invalid device.",
         })
         with patch.object(engine, "get_openai_client", return_value=client):
@@ -143,7 +143,7 @@ class DispatchTests(unittest.TestCase):
         client = Mock()
         client.with_options.return_value = client
         client.responses.create.return_value.output_text = json.dumps({
-            "status": "invalid", "is_liquid_handler": False,
+            "status": "invalid", "is_liquid_handling_robot": False,
             "message": "This is not a liquid handler. Please enter a liquid handler model.",
         })
         with patch.object(engine, "get_openai_client", return_value=client):
@@ -156,7 +156,7 @@ class DispatchTests(unittest.TestCase):
         known = [{"device_id": "maker_model7", "name": "Maker Model-7"}]
         with patch.object(engine, "get_openai_client", return_value=client):
             for model in ("Model-7", "Maker"):
-                client.responses.create.return_value.output_text = json.dumps({"is_liquid_handler": True, **known[0], "manufacturer": "Maker", "model": model})
+                client.responses.create.return_value.output_text = json.dumps({"is_liquid_handling_robot": True, **known[0], "manufacturer": "Maker", "model": model})
                 # Even an erroneous positive agent answer cannot select an unstated model.
                 with self.assertRaisesRegex(ValueError, "specify.*model"):
                     engine.dispatch_device("Maker", known, "key")
@@ -164,7 +164,7 @@ class DispatchTests(unittest.TestCase):
     def test_device_dispatch_accepts_explicit_models_with_case_and_punctuation_variants(self):
         client = Mock()
         client.with_options.return_value = client
-        client.responses.create.return_value.output_text = json.dumps({"is_liquid_handler": True, "device_id": "maker_model7", "name": "Maker Model-7", "manufacturer": "Maker", "model": "Model-7"})
+        client.responses.create.return_value.output_text = json.dumps({"is_liquid_handling_robot": True, "device_id": "maker_model7", "name": "Maker Model-7", "manufacturer": "Maker", "model": "Model-7"})
         with patch.object(engine, "get_openai_client", return_value=client):
             for name in ("Maker Model-7", "maker model7", "MODEL 7"):
                 self.assertEqual(engine.dispatch_device(name, [], "key")["name"], "Maker Model-7")
@@ -177,7 +177,7 @@ class DispatchTests(unittest.TestCase):
         client.with_options.return_value = client
         with patch.object(engine, "get_openai_client", return_value=client):
             for name in ("toto", "opentrons"):
-                for output in ("", "Please specify the model", "null", "[]", '{"is_liquid_handler": true, "device_id": 42}'):
+                for output in ("", "Please specify the model", "null", "[]", '{"is_liquid_handling_robot": true, "device_id": 42}'):
                     client.responses.create.return_value.output_text = output
                     with self.assertRaisesRegex(ValueError, "manufacturer and model"):
                         engine.dispatch_device(name, [], "key")

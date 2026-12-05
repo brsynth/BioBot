@@ -716,6 +716,22 @@ def admin_update_device_database():
         return jsonify({'error': str(error)}), 400
 
 
+@app.route("/admin/devices/sanitize", methods=["POST"])
+def admin_sanitize_device_database():
+    actor, error = _admin_write()
+    if error:
+        return error
+    from admin_console import sanitize_device_database, Busy
+    try:
+        count = sanitize_device_database(actor)
+        return jsonify({'success': True, 'removed': count,
+            'message': f'Deleted {count} devices and their shared records from the database. Only verified programmable liquid handling robots remain. Saved user work is preserved.'})
+    except Busy as error:
+        return jsonify({'error': str(error)}), 409
+    except ValueError as error:
+        return jsonify({'error': str(error)}), 400
+
+
 @app.route("/admin/devices/reset", methods=["POST"])
 def admin_reset_device_database():
     actor, error = _admin_write()
@@ -2205,7 +2221,7 @@ def validate_device():
             result['chat_id'] = _track_device_preparation(user_id, result)
         if result["status"] == "ready":
             session["validated_device"] = {"name": result["name"], "device_id": result["device_id"]}
-        return jsonify(result), 200 if result["status"] == "ready" else 202
+        return jsonify(result), 400 if result["status"] == "excluded" else (200 if result["status"] == "ready" else 202)
 
     except DeviceIncomplete as error:
         from engine import list_device_models, matching_device_models

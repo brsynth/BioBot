@@ -436,7 +436,8 @@
   document.getElementById('admin-refresh-devices').addEventListener('click', () => refreshDevices().catch(error=>message(error.message,true)));
   const resetButtons = ['admin-reset-db'].map(id => document.getElementById(id)).filter(Boolean);
   const updateButtons = ['admin-update-db'].map(id => document.getElementById(id)).filter(Boolean);
-  function disableCatalogActions(disabled) {for (const button of [...resetButtons, ...updateButtons]) button.disabled = disabled;}
+  const sanitizeButton = document.getElementById('admin-sanitize-db');
+  function disableCatalogActions(disabled) {for (const button of [...resetButtons, ...updateButtons, sanitizeButton].filter(Boolean)) button.disabled = disabled;}
   async function refreshCatalogViews() {await refreshDevices();}
   let rebuildTimer;
   function renderCatalogProgress(state) {
@@ -459,6 +460,17 @@
       }, 3000);
     } catch (error) {disableCatalogActions(false); message(error.message, true);}
   }
+  sanitizeButton?.addEventListener('click', async () => {
+    if (!confirm('Keep only verified programmable liquid handling robots? Sanitize permanently deletes out-of-scope and unverified devices from the database, including their aliases, shared decks, hardware catalogs and cached profiles. This includes user-requested entries. Saved protocols, chats and personal decks are preserved. Older devices need scope verification through Update before they can be retained.')) return;
+    disableCatalogActions(true);
+    try {
+      const result = await api('/admin/devices/sanitize', 'POST', {});
+      window.adminDeckEditor?.close?.({discard:true});
+      deviceForms.clear(); deviceEditVisible.clear();
+      message(result.message); await refreshCatalogViews();
+    } catch (error) {message(error.message, true);}
+    finally {disableCatalogActions(false);}
+  });
   for (const resetButton of resetButtons) resetButton.addEventListener('click', async () => {
     if (!confirm('RESET DB removes every device from the shared catalog, including aliases, profiles, hardware catalogs and default decks, then starts discovery again from scratch. Users, chats, saved protocols and personal decks are preserved. Protocols retain private layout snapshots. Reset the device catalog?')) return;
     disableCatalogActions(true);
