@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v1.8.0-rc.12 (2026-12-05)
+
+### Features
+
+- Restrict automatic discovery to selected liquid handling platforms
+  ([`c1b7cbe`](https://github.com/brsynth/BioBot/commit/c1b7cbe94649ef22433a1db536332276b4d3b05f))
+
+
 ## v1.8.0-rc.11 (2026-12-05)
 
 ### Bug Fixes
