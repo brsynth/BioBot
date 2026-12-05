@@ -23,12 +23,12 @@
     .survey-nav .auth-btn:disabled { opacity: .4; cursor: not-allowed; }
     .survey-q .hint { font-size: .85em; opacity: .7; }
     .survey-task {border:1px solid currentColor;border-radius:12px;padding:1rem;margin:1rem 0;text-align:left}
-    .survey-task h3 {margin-top:0}
+    .survey-task summary {cursor:pointer;font-weight:600}
     .survey-task .hint {font-size:.85em;opacity:.75;overflow-wrap:anywhere}
     .survey-choice {border:1px solid currentColor;border-radius:12px;padding:1rem;margin:1rem 0;text-align:left}
     .survey-choice h3 {margin:0 0 .25rem}
     .survey-editing {border-left:3px solid currentColor;padding:.5rem .75rem;text-align:left;font-size:.9em}
-    .survey-task .task-text {max-height:7.5em;overflow-y:auto;padding:.5rem .75rem;margin:.5rem 0;border:1px solid currentColor;border-radius:8px;font-size:.9em;line-height:1.45;white-space:pre-wrap;overflow-wrap:anywhere;opacity:.9}
+    .survey-task .task-text {padding:.5rem .75rem;margin:.5rem 0;border:1px solid currentColor;border-radius:8px;font-size:.9em;line-height:1.45;white-space:pre-wrap;overflow-wrap:anywhere;opacity:.9}
     .survey-q select {width:100%;padding:.6rem;font:inherit;box-sizing:border-box}
   </style>
 </head>
@@ -39,13 +39,13 @@
       {% if done %}
       <h2>Survey completed</h2>
       <p>Thank you, your answers are saved. What would you like to do next?</p>
-      <div class="survey-task"><h3>Your completed task</h3><div class="task-text" tabindex="0" role="region" aria-label="Task description">{{ task.task_text }}</div><p class="hint">Task {{ task.id }} · Assigned {{ task.assigned_at.isoformat(timespec='seconds') }}</p></div>
+      <details class="survey-task"><summary>Your completed task</summary><div class="task-text" role="region" aria-label="Task description">{{ task.task_text }}</div><p class="hint">Task {{ task.id }} · Assigned {{ task.assigned_at.isoformat(timespec='seconds') }}</p></details>
       <div class="survey-choice"><h3>Edit your previous answers</h3><p class="hint">Change your answers for this task. Submitting again saves a new version; earlier versions are kept.</p><a href="/survey?page=1" class="auth-btn">Edit my answers</a></div>
       <form class="survey-choice" method="POST" action="/survey/new"><input type="hidden" name="csrf_token" value="{{ session.survey_csrf }}"><input type="hidden" name="task_id" value="{{ task.id }}"><h3>Get a new task</h3><p class="hint">A new task starts a fresh survey; your completed attempt stays in the results.</p><button class="auth-btn" type="submit">Start a new task</button></form>
       {% else %}
       <h2>{{ form.title }}</h2>
       {% if form.intro and page == 1 %}<p>{{ form.intro }}</p>{% endif %}
-      <section class="survey-task" aria-labelledby="assigned-task-title"><h3 id="assigned-task-title">Your assigned task</h3><div class="task-text" tabindex="0" role="region" aria-label="Task description">{{ task.task_text }}</div><p class="hint">Task {{ task.id }} · Assigned {{ task.assigned_at.isoformat(timespec='seconds') }}. This task stays the same when you return.</p><p class="hint">Do this task in your BioBot tab, then return here after your attempt. You can select a script generated after this task was assigned, or upload your downloaded script file.</p></section>
+      <details class="survey-task" aria-labelledby="assigned-task-title"{% if page == 1 %} open{% endif %}><summary id="assigned-task-title">Your assigned task</summary><div class="task-text" role="region" aria-label="Task description">{{ task.task_text }}</div><p class="hint">Task {{ task.id }} · Assigned {{ task.assigned_at.isoformat(timespec='seconds') }}. This task stays the same when you return.</p><p class="hint">Do this task in your BioBot tab, then return here after your attempt. You can select a script generated after this task was assigned, or upload your downloaded script file.</p></details>
       {% if editing %}<p class="survey-editing" role="note">You are editing a survey you already submitted. Go through to the last page and submit to save the new version, If you leave before submitting, the version already submitted stays in the results. <a href="/survey">Back to survey summary</a></p>{% endif %}
       <p class="survey-progress">Page {{ page }} of {{ n_pages }} — {{ current.title }}</p>
       {% with messages = get_flashed_messages(with_categories=true) %}
