@@ -513,7 +513,7 @@ def admin_devices():
     if not _admin_or_403():
         return jsonify({"error": "Admins only"}), 403
     from admin_console import devices
-    return jsonify(devices())
+    return jsonify(devices(include_pending_scope=True))
 
 
 @app.route("/admin/devices/<device_id>/regenerate", methods=["POST"])

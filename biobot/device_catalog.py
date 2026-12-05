@@ -131,27 +131,42 @@ def reconcile_documentation_readiness(cursor):
 
 
 def exclude_automatic_non_liquid_devices(cursor):
-    """Reverify legacy profiles and retire verified instruments outside robot scope."""
-    cursor.execute("""SELECT lookup_key,profile FROM device_catalog_jobs
-        WHERE canonical_key IS NULL AND profile IS NOT NULL AND status<>'excluded'
-        FOR UPDATE""")
+    """Check legacy scope in the background without discarding prepared work."""
+    from documentation_index import prepared_devices
+    prepared = {lookup_key(name) for name in prepared_devices()}
+    cursor.execute("""SELECT j.lookup_key,j.profile,j.status,j.device_name,j.requested_name,
+        j.reset_layout,j.error,EXISTS(SELECT 1 FROM deck_templates t
+            WHERE t.device_id=j.device_id AND t.is_default) AS has_layout
+        FROM device_catalog_jobs j
+        WHERE j.canonical_key IS NULL AND j.profile IS NOT NULL AND j.status<>'excluded'
+        FOR UPDATE OF j""")
     rows = cursor.fetchall()
-    # Profiles from before robot-scope verification must be checked again, not guessed from labels.
-    legacy = [row['lookup_key'] for row in rows
-              if 'is_liquid_handling_robot' not in row['profile']]
+    legacy = [row for row in rows if 'is_liquid_handling_robot' not in row['profile']]
+    # Repair entries requeued by the former migration only when their workspace and index
+    # really exist. Never race an active builder or override an explicit layout reset.
+    restored = []
+    for row in legacy:
+        if (row['status'] in {'queued', 'building'} and not row['reset_layout']
+                and row['has_layout'] and lookup_key(row['device_name'] or row['requested_name']) in prepared):
+            cursor.execute('SELECT pg_try_advisory_xact_lock(hashtextextended(%s,0)) AS locked',
+                           ('catalog-device:' + row['lookup_key'],))
+            if cursor.fetchone()['locked']:
+                restored.append(row['lookup_key'])
+    if restored:
+        cursor.execute("""UPDATE device_catalog_jobs SET status='ready',refresh_profile=TRUE,
+            error=NULL,updated_at=NOW() WHERE lookup_key=ANY(%s)""", (restored,))
+        _log.info('Restored %s prepared legacy devices; scope verification remains pending',len(restored))
+    rechecks = [row['lookup_key'] for row in legacy if row['status']=='ready' and row['error'] is None]
+    if rechecks:
+        cursor.execute("""UPDATE device_catalog_jobs SET refresh_profile=TRUE
+            WHERE lookup_key=ANY(%s) AND NOT refresh_profile""", (rechecks,))
     keys = [row['lookup_key'] for row in rows
             if 'is_liquid_handling_robot' in row['profile'] and not is_liquid_handling_robot(row['profile'])]
-    if legacy:
-        cursor.execute("""UPDATE device_catalog_jobs SET status='queued',refresh_profile=TRUE,
-            error=NULL,updated_at=NOW() WHERE lookup_key=ANY(%s)""", (legacy,))
     if keys:
         cursor.execute("""UPDATE device_catalog_jobs SET status='excluded',refresh_profile=FALSE,
             error=NULL,updated_at=NOW() WHERE lookup_key=ANY(%s)""", (keys,))
         _log.info("Retired %s devices outside programmable liquid handling robot scope", len(keys))
-
-    if keys or legacy:
-        cursor.execute("""UPDATE device_catalog_build SET status='pending',discovery_done=FALSE,
-            updated_at=NOW() WHERE id=1""")
+    # Scope maintenance is not a new inventory build. Keep the saved completion state.
     return len(keys)
 
 
@@ -213,10 +228,15 @@ def catalog_status():
     history = _read("SELECT key,value FROM app_settings WHERE key IN ('daily_task:liquid-handler-discovery','daily_task:liquid-handler-catalog')")
     if build and build['reset_requested']:
         return {'status':'resetting', 'discovery_done':False, 'available':False, 'counts':{}, 'updating':0, 'update_errors':0}
+    history = {row['key'].removeprefix('daily_task:'): row['value'] for row in history}
+    counts = {row['status']: row['count'] for row in counts}
+    previously_complete = bool(history.get('liquid-handler-discovery', {}).get('completed_at'))
     return {**dict(checks), **dict(build or {"status": "pending", "discovery_done": False}),
-            'history': {row['key'].removeprefix('daily_task:'): row['value'] for row in history},
-            "available": bool(build and build["status"] == "complete" and build["discovery_done"]),
-            "counts": {row["status"]: row["count"] for row in counts}}
+            'history': history,
+            "available": bool(build and ((build["status"] == "complete" and build["discovery_done"])
+                                          or (previously_complete and counts.get('ready', 0)))),
+            "counts": counts}
+
 
 
 def _submit(key, function, *args):
@@ -528,6 +548,8 @@ def _integrate(key, api_key, verify_identity=False, check_updates=False, automat
             from documentation_index import prepared_devices, preload_documentation
             was_ready = row["status"] == "ready" and lookup_key(row['device_name'] or row['requested_name']) in {
                 lookup_key(name) for name in prepared_devices()}
+            scope_only = (was_ready and bool(row.get('profile'))
+                          and 'is_liquid_handling_robot' not in row['profile'] and not row.get('reset_layout'))
             check_updates = check_updates or row["refresh_profile"] or ((was_ready or bool(row.get('profile'))) and not is_liquid_handling_robot(row.get('profile')))
             if was_ready and not check_updates and (not verify_identity or row.get("model_key")):
                 return
@@ -560,6 +582,12 @@ def _integrate(key, api_key, verify_identity=False, check_updates=False, automat
             profile = canonical["profile"]
             _save_profile(profile)
             _sync_handler_aliases()
+            if scope_only:
+                cursor.execute("""UPDATE device_catalog_jobs SET status='ready',refresh_profile=FALSE,
+                    clarification=NULL,checked_at=NOW(),error=NULL,updated_at=NOW() WHERE lookup_key=%s""", (key,))
+                conn.commit()
+                _log.info("Device robot scope verified; reused prepared workspace and documentation: %s [job=%s]",profile['name'],key)
+                return
             from deck_library import get_device_deck
             _log.info("Preparing device workspace: %s [job=%s]", profile["name"], key)
             get_device_deck(profile["name"], None, api_key, identified_device={"device_id": profile["device_id"], "name": profile["name"]})
