@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v1.8.0-rc.10 (2026-12-05)
+
+### Bug Fixes
+
+- Treat unavailable documentation as an expected outcome
+  ([`53347c6`](https://github.com/brsynth/BioBot/commit/53347c6451dfdfc12fb071eccf15db7280839fcb))
+
+
 ## v1.8.0-rc.9 (2026-12-05)
 
 ### Bug Fixes
