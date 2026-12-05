@@ -1,12 +1,27 @@
 """Server-assigned survey exercises, kept stable until a new attempt is requested."""
 import json
-import re
 import secrets
 import uuid
 
 from psycopg2.extras import RealDictCursor
 
 GENERIC_INTRO = 'Create a liquid-handling protocol using a supported robot available in BioBot. '
+
+# Survey scope only: this does not restrict BioBot's general device catalog.
+SURVEY_DEVICES = {
+    'Opentrons OT-2': 'pipetting',
+    'Opentrons Flex': 'pipetting',
+    'Beckman Coulter Life Sciences Echo 525 Acoustic Liquid Handler': 'acoustic',
+    'Beckman Coulter Life Sciences Echo 650T Plus Acoustic Liquid Handler': 'acoustic',
+    'Beckman Coulter Life Sciences Echo 655 Plus Acoustic Liquid Handler': 'acoustic',
+    'Tecan Fluent 780': 'worklist',
+}
+
+
+def survey_device_kind(name):
+    from device_catalog import lookup_key
+    key = lookup_key(name)
+    return next((kind for device, kind in SURVEY_DEVICES.items() if lookup_key(device) == key), None)
 
 
 class TaskUnavailable(ValueError):
@@ -42,7 +57,7 @@ def init_tables(cursor):
 
 
 def liquid_handlers(conn):
-    """Use ready pipetting models, excluding other equipment and bulk-only dispensers."""
+    """Assign only shortlisted models with a ready profile and local documentation."""
     from equipment_categories import categories_for
     from documentation_index import prepared_devices
     from device_catalog import lookup_key
@@ -53,20 +68,19 @@ def liquid_handlers(conn):
         names = []
         for row in cursor.fetchall():
             profile = row['profile'] or {}
-            features = ' '.join(value for value in profile.get('features', []) if isinstance(value, str))
             name = row['device_name'] or row['requested_name']
-            if (categories_for(profile)[:1] == ['Liquid handling'] and profile.get('programmable') is True
-                    and lookup_key(name) in documented
-                    and re.search(r'pipett', features, re.I)
-                    and re.search(r'single.channel|individual.well|independent|pipetting channels|flexible channel|varispan', features, re.I)):
+            if (survey_device_kind(name) and categories_for(profile)[:1] == ['Liquid handling']
+                    and profile.get('programmable') is True and lookup_key(name) in documented):
                 names.append(name)
         return list(dict.fromkeys(names))
 
 
-def choose_device(conn):
+def choose_device(conn, kinds=None):
     names = liquid_handlers(conn)
+    if kinds is not None:
+        names = [name for name in names if survey_device_kind(name) in kinds]
     if not names:
-        raise TaskUnavailable('No suitable liquid handler has usable documentation ready yet. Please try again after device preparation finishes.')
+        raise TaskUnavailable('None of the shortlisted survey liquid handlers has usable documentation ready yet. Please try again after device preparation finishes.')
     return secrets.choice(names)
 
 
@@ -76,6 +90,11 @@ def device_intro(device):
 
 def exercise(device):
     """Use harmless liquids and bounded volumes; never require a physical run."""
+    kind = survey_device_kind(device)
+    if not kind:
+        raise TaskUnavailable('This device is not on the survey shortlist.')
+    if kind == 'acoustic':
+        return acoustic_exercise(device)
     row = secrets.choice('ABCDEFGH')
     start = secrets.randbelow(5) + 1
     count = secrets.randbelow(6) + 3
@@ -85,6 +104,10 @@ def exercise(device):
     source_b = secrets.choice([value for value in range(1, 13) if value != source_a])
     key = f'{device}:{row}:{start}:{count}:{volume_a}:{volume_b}:{source_a}:{source_b}'
     wells = ', '.join(f'{row}{column}' for column in range(start, start + count))
+    mixing = (f'Then mix each destination three times using {(volume_a + volume_b) // 2} µL per mixing cycle. '
+              if kind == 'pipetting' else
+              'Use a FluentControl GWL worklist within a method configured with matching labware, '
+              'liquid classes and tips; do not add mixing steps. ')
     text = (
         device_intro(device) +
         'Use water and coloured water as the two liquids in this exercise. '
@@ -92,12 +115,42 @@ def exercise(device):
         f'5 mL of coloured water in well A{source_b} of that reservoir. '
         'Use an initially empty 96-well plate with a capacity of at least 200 µL per well. '
         f'For each destination well {wells}, transfer {volume_a} µL of water and '
-        f'{volume_b} µL of coloured water, then mix three times using '
-        f'{(volume_a + volume_b) // 2} µL per mixing cycle. '
+        f'{volume_b} µL of coloured water. {mixing}'
         'Use fresh tips for transfers to each destination and avoid carrying mixtures back into the reservoirs. '
         'Leave all other plate wells empty. Check the expected final volume in each destination '
         'and the total volume used from each source. Review the deck and generate device code. '
         'Use simulation if available; a physical run is not required.'
+    )
+    return key, text
+
+
+def acoustic_exercise(device):
+    """Echo picklists use compatible source plates, without pipetting operations."""
+    row = secrets.choice('ABCDEFGH')
+    start = secrets.randbelow(5) + 1
+    count = secrets.randbelow(6) + 3
+    # Multiples of 25 nL also fit 2.5 nL droplet increments.
+    volume_a = 100 + 25 * secrets.randbelow(17)
+    volume_b = 100 + 25 * secrets.randbelow(17)
+    source_a = secrets.randbelow(12) + 1
+    source_b = secrets.choice([value for value in range(1, 13) if value != source_a])
+    wells = ', '.join(f'{row}{column}' for column in range(start, start + count))
+    key = f'acoustic-v1:{device}:{row}:{start}:{count}:{volume_a}:{volume_b}:{source_a}:{source_b}'
+    text = (
+        device_intro(device) +
+        'Use water and coloured water as two aqueous example liquids. '
+        'Choose an officially supported 384-well acoustic source plate and the matching aqueous fluid calibration '
+        'from the documentation for this exact Echo model. '
+        f'Use source well A{source_a} for water and A{source_b} for coloured water. '
+        'Specify starting source volumes within the documented working range, leaving sufficient liquid '
+        'above the required dead volume for all requested transfers. '
+        'Use an initially empty, compatible 384-well destination plate. '
+        f'For each destination well {wells}, transfer {volume_a} nL of water and {volume_b} nL of coloured water. '
+        'Use acoustic transfers only: no pipette tips, reservoirs or pipette-mixing steps. '
+        'Leave all other destination wells empty. Check the expected final volume in each destination '
+        'and the total volume used from each source. Review the plate layout and generate an Echo Cherry Pick '
+        'CSV picklist with transfer volumes in nanolitres. Check it in Cherry Pick if available; '
+        'a physical run is not required.'
     )
     return key, text
 
@@ -120,7 +173,7 @@ def assign(conn, user_id):
     if task:
         # Clarify older unfinished tasks without changing their quantities or completed history.
         if not task['device_name'] and not task['submitted_at'] and task['task_text'].startswith(GENERIC_INTRO):
-            device = choose_device(conn)
+            device = choose_device(conn, kinds=('pipetting',))
             with conn.cursor(cursor_factory=RealDictCursor) as cursor:
                 cursor.execute('''UPDATE survey_tasks SET device_name=%s,task_text=%s WHERE id=%s RETURNING *''',
                     (device, device_intro(device) + task['task_text'][len(GENERIC_INTRO):], str(task['id'])))

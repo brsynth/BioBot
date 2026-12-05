@@ -22,6 +22,7 @@
       "title": "Using BioBot",
       "questions": [
         {"id":"ease","type":"scale","text":"BioBot was easy to use.","min":1,"max":5,"labels":["Strongly disagree","Strongly agree"]},
+        {"id":"manual_coding_time","type":"choice","text":"Compared with the time you spent using BioBot for this task, how much time do you think you would need to write equivalent device code yourself, without BioBot?","options":["More time","Less time","About the same time","I do not have the skills to write it myself"]},
         {"id":"trust","type":"scale","text":"I would run the generated protocol on a real device after reviewing it.","min":1,"max":5,"labels":["Strongly disagree","Strongly agree"],"unless":{"attempt_outcome":"Tried, but could not generate a device script"}},
         {"id":"features","type":"multi","text":"Which features did you use?","options":["Chat","Deck editing","Simulation playback","Code export"]}
       ]
