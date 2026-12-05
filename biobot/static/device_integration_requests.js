@@ -8,6 +8,7 @@
   const reason = document.getElementById('device-integration-reason');
   const reference = document.getElementById('device-integration-url');
   const history = document.getElementById('device-integration-history');
+  let rejectedChoice = false;
   const labels = {pending:'Awaiting administrator review',reviewing:'Checking evidence',integrated:'Integrated',declined:'Declined',not_verified:'Further evidence needed',failed:'Check failed; review needed'};
   async function api(method='GET',body) {
     const response = await fetch('/devices/integration-requests',{method,
@@ -31,15 +32,16 @@
     } catch (error) {list.textContent=error.message;}
   }
   window.deviceIntegrationRequests = {
-    offer(name) {offer.hidden=false;form.hidden=true;model.value=name.slice(0,200);reason.value='';reference.value='';feedback.textContent='';},
-    clear() {offer.hidden=true;form.hidden=true;}
+    offer(name) {rejectedChoice=true;offer.hidden=false;form.hidden=true;history.hidden=false;history.open=false;model.value=name.slice(0,200);reason.value='';reference.value='';feedback.textContent='';},
+    clear() {rejectedChoice=false;offer.hidden=true;form.hidden=true;history.hidden=true;history.open=false;}
   };
-  document.getElementById('device-integration-open').addEventListener('click',()=>{form.hidden=false;model.focus();});
+  window.deviceIntegrationRequests.clear();
+  document.getElementById('device-integration-open').addEventListener('click',()=>{if(rejectedChoice){form.hidden=false;model.focus();}});
   document.getElementById('device-integration-cancel').addEventListener('click',()=>{form.hidden=true;});
-  history.addEventListener('toggle',()=>{if(history.open)refresh();});
+  history.addEventListener('toggle',()=>{if(rejectedChoice && history.open)refresh();});
   form.addEventListener('submit',async event=>{
     event.preventDefault();
-    if (!form.reportValidity()) return;
+    if (!rejectedChoice || !form.reportValidity()) return;
     const button=form.querySelector('button[type="submit"]');
     button.disabled=true;feedback.textContent='Submitting request…';
     try {

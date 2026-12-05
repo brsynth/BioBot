@@ -27,10 +27,23 @@ function setup({error=null}={}) {
   return {context,get,calls};
 }
 
+test('integration controls and history stay hidden until a chosen device is rejected',async()=>{
+  const w=setup();
+  assert.equal(w.get('device-integration-offer').hidden,true);
+  assert.equal(w.get('device-integration-history').hidden,true);
+  w.get('device-integration-open').events.click();
+  assert.equal(w.get('device-integration-form').hidden,true);
+  await w.get('device-integration-form').events.submit({preventDefault(){}});
+  assert.equal(w.calls.length,0);
+  const html=fs.readFileSync(`${__dirname}/../biobot/templates/index.html`,'utf8');
+  assert.match(html,/<details id="device-integration-history"[^>]* hidden>/);
+});
+
 test('rejected model opens an editable integration request without sending it',async()=>{
   const w=setup();
   w.context.window.deviceIntegrationRequests.offer('Manufacturer Model 7');
   assert.equal(w.get('device-integration-offer').hidden,false);
+  assert.equal(w.get('device-integration-history').hidden,false);
   assert.equal(w.get('device-integration-form').hidden,true);
   assert.equal(w.get('device-integration-name').value,'Manufacturer Model 7');
   w.get('device-integration-open').events.click();
@@ -39,6 +52,7 @@ test('rejected model opens an editable integration request without sending it',a
   assert.equal(w.calls.length,0);
   w.context.window.deviceIntegrationRequests.clear();
   assert.equal(w.get('device-integration-offer').hidden,true);
+  assert.equal(w.get('device-integration-history').hidden,true);
 });
 
 test('submission sends the explanation and documentation with CSRF and shows own request status',async()=>{

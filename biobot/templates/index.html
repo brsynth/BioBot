@@ -96,7 +96,7 @@
           </form>
           <p id="device-integration-feedback" role="status" aria-live="polite"></p>
         </section>
-        <details id="device-integration-history" class="device-integration">
+        <details id="device-integration-history" class="device-integration" hidden>
           <summary>My integration requests</summary>
           <div id="device-integration-list"></div>
         </details>
@@ -104,6 +104,7 @@
         <div id="device-model-choices" class="device-bubbles device-models" aria-label="Choose a model"></div>
         <details class="getting-started">
           <summary>How to use BioBot</summary>
+          <div class="getting-started-content">
           <ol>
             <li>Choose your device by entering its manufacturer and model.</li>
             <li>Describe the protocol: liquids, source and destination wells, volumes and mixing. For the survey, paste your assigned task here after choosing the device.</li>
@@ -113,6 +114,7 @@
           </ol>
           <p>Starting point for the survey: a compatible 12-channel reservoir and a 96-well plate of at least 200 µL per well, plus tips and waste where required by your device. Check compatibility and positions before use.</p>
           <p>Recent chats lets you reopen saved conversations. New chat starts another task. Trash holds removed chats and protocols so you can restore them.</p>
+          </div>
         </details>
         <p class="input-disclaimer">BioBot can make mistakes. Please review the answers before using them.</p>
         <p class="landing-demo"><a id="demo-video-link" href="{{ url_for('static', filename='media/biobot-demo.mp4') }}" aria-haspopup="dialog" aria-controls="demo-video-dialog"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m10 8 6 4-6 4z" fill="currentColor" stroke="none"/></svg>Watch a short demo<span>69 sec</span></a></p>
