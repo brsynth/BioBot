@@ -199,6 +199,7 @@ def validate_llm_review(code, handler_config, context_chunks, question):
     known API patterns, syntax rules, and best practices.
     Returns (passed: bool, feedback: str)
     """
+    from partial_export import IMPORT_SCOPE
     handler_name = handler_config["name"]
     output_type = handler_config.get("output_type", "script")
 
@@ -224,11 +225,14 @@ RESPONSE FORMAT:
 
 Reject refusal prose, instructions masquerading as code, guessed proprietary formats, or claims to use an unavailable exporter/simulator.
 Check documented import compatibility and operational meaning. Minor presentation issues are not failures.
+{IMPORT_SCOPE}
 Only return PASS when the requested file genuinely meets its stated scope."""
             },
             {
                 "role": "user",
-                "content": f"User's request: {question}\n\nGenerated script to review:\n```\n{code}\n```"
+                "content": f"User's request: {question}\n\nRetrieved device documentation:\n"
+                           + "\n\n".join(context_chunks)
+                           + f"\n\nGenerated script to review:\n```\n{code}\n```"
             }
         ]
     )
@@ -292,6 +296,7 @@ def reverse_check(user_query, generated_code, handler_name):
 
 
 def run_query_and_fix(question, chunks, chunk_sources, index, handler_config, max_attempts=5, search_query=None):
+    from partial_export import IMPORT_SCOPE
     print("STEP:Analyzing your request...", flush=True)
     question_embedding = np.array([get_text_embedding_with_retry(search_query or question)])
 
@@ -316,6 +321,7 @@ Context information is below.
 ---------------------
 Given the context information and/or prior knowledge, answer the query.
 Generate a complete, functional {output_type} script for the {handler_name} platform.
+{IMPORT_SCOPE}
 Query: {question}
 """
     print("STEP:Generating protocol...", flush=True)
@@ -381,6 +387,10 @@ Here is the file that needs fixing:
 
 Original user request: {question}
 
+Retrieved device documentation and current device profile:
+{context}
+
+{IMPORT_SCOPE}
 Please correct ALL the issues listed above and return the full corrected output.
 Do not ask me to complete anything — return the complete, working output file."""
 
@@ -528,6 +538,12 @@ if export_mode:
     if tools:
         latest += f" Instruments: {tools}."
     consolidated_query = consolidate_request(latest, chat_only, user_api_key)
+    # The current workspace, including visual edits, is authoritative. A prose
+    # consolidation of older chat messages must not replace its actual operations.
+    consolidated_query += ("\n\nAuthoritative current BioBot protocol (input to translate, not the output file):\n"
+                           + json.dumps(current, ensure_ascii=False)
+                           + "\nPreserve its operations, quantities, units, labware and liquids. "
+                             "If it conflicts with earlier chat messages, this current protocol takes precedence.")
     feasibility_result = None
     search_query = None
 else:
@@ -606,6 +622,7 @@ consolidated_query += (f"\n\nWrite the output in the {handler_config['name']}'s 
 source_protocol = protocol_lang.parse(user_query)
 difference = None
 partial = None
+partial_errors = []
 for attempt in range(2):
     final_code, sources_used, file_refs, attempts, last_error, last_code = \
         run_query_and_fix(consolidated_query, chunks, chunk_sources, index, handler_config, search_query=search_query)
@@ -631,10 +648,15 @@ if not final_code and source_protocol:
             input=[{'role':'system','content':'You prepare documented device-importable files. Partial exports are allowed only with complete and accurate limitations. Use official primary documentation; never invent unsupported formats. Return only the requested JSON object.'},
                    {'role':'user','content':prompt}])
         return json.loads(strip_code_fences(response.output_text))
+    def log_partial_export(title, body):
+        log(title, body)
+        if title == 'PARTIAL EXPORT REJECTED':
+            partial_errors.append(body.split('\n', 1)[0])
     try:
         partial = generate_partial_export(source_protocol,handler_config['name'],
-            '\n\n'.join(sources_used),ask_partial_json,log,fetch_source_text)
+            '\n\n'.join(sources_used),ask_partial_json,log_partial_export,fetch_source_text)
     except (ValueError,TypeError,KeyError) as error:
+        partial_errors.append(str(error))
         log('PARTIAL EXPORT UNAVAILABLE',str(error))
     if partial:
         final_code = partial['code']
@@ -682,6 +704,6 @@ else:
     fail_msg = (
         "No device file was generated. BioBot could not verify a complete native application "
         "or a supported partial import for this device. Your protocol and deck have been kept.\n\n"
-        f"Export details: {(last_error or 'The generated file did not pass validation.').strip()[-800:]}"
+        f"Export details: {(partial_errors[-1] if partial_errors else last_error or 'The generated file did not pass validation.').strip()[:1400]}"
     )
     print("FAILED_CODE:" + fail_msg + "___CODE_SEP___" + (last_code or "# No code was generated."), flush=True)
