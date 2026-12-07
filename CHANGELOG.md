@@ -2,6 +2,17 @@
 
 <!-- version list -->
 
+## v1.8.0-rc.14 (2026-12-07)
+
+### Bug Fixes
+
+- Keep questionnaire replies separate from generation output
+  ([`298e116`](https://github.com/brsynth/BioBot/commit/298e116efa35590a135b38a34881bc32fd5bf569))
+
+- Log catalog sanitization and preserve permitted integrations
+  ([`cc71077`](https://github.com/brsynth/BioBot/commit/cc71077cff067c4c14a77ec41ea53d7882e2f871))
+
+
 ## v1.8.0-rc.13 (2026-12-07)
 
 ### Bug Fixes
