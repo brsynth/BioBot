@@ -124,10 +124,10 @@
       const answerList = entries => {
         const list = node('dl');
         for (const [key, value] of entries) {
-          if (!value || !String(value).trim()) continue;
+          if (['protocol_upload', 'uploaded_run'].includes(key) || !value || !String(value).trim()) continue;
           const question = questions.get(key);
           list.append(node('dt', question ? `${question.page} · ${question.text}` : key),
-            node('dd', key === 'protocol_run' ? 'Own generated script selected' : value));
+            node('dd', key === 'protocol_run' ? (String(value).startsWith('upload:') ? 'Participant-uploaded script' : 'Own generated script selected') : value));
         }
         return list;
       };
@@ -161,8 +161,9 @@
                 const run = await api(`/admin/survey/${user.id}/run?submission=${encodeURIComponent(entry.id)}`);
                 const definition = node('details');
                 definition.append(node('summary', 'Protocol definition'), node('pre', run.protocol, 'admin-survey-code'));
-                script.append(node('p', `Generated ${stamp(run.generated_at)}`, 'admin-help'),
-                  node('pre', run.code, 'admin-survey-code'), definition);
+                script.append(node('p', run.generated_at ? `Generated ${stamp(run.generated_at)}` : 'Participant-uploaded script · generation date unverified', 'admin-help'),
+                  node('pre', run.code, 'admin-survey-code'));
+                if (run.protocol) script.appendChild(definition);
                 loaded = true;
               }
               script.hidden = !script.hidden;
@@ -201,9 +202,38 @@
     event.currentTarget.disabled = true;
     try {await loadPanel('survey', refreshSurvey);} finally {event.currentTarget.disabled = false;}
   });
+  function renderDefaultQuota(settings) {
+    const box = document.getElementById('admin-default-quota');
+    box.replaceChildren(node('h2', 'Default daily quota'));
+    box.appendChild(node('p', 'Applies to new users and existing users without a custom quota. Changes take effect immediately for their next API request.', 'admin-help'));
+    const form = node('div', undefined, 'admin-editor');
+    const amount = field(form, 'Daily allowance per user (USD)', String(settings.daily_api_limit ?? ''), 'number');
+    amount.id = 'admin-default-quota-amount';
+    amount.min = '0'; amount.max = '1000000'; amount.step = 'any';
+    const unlimitedLabel = node('label', 'Unlimited', 'admin-toggle');
+    const unlimited = node('input'); unlimited.type = 'checkbox'; unlimited.checked = settings.daily_api_limit === null;
+    unlimited.id = 'admin-default-quota-unlimited';
+    amount.disabled = unlimited.checked;
+    unlimitedLabel.appendChild(unlimited);
+    unlimited.addEventListener('change', () => {amount.disabled = unlimited.checked;});
+    const allLabel = node('label', 'Apply to all existing users, including manually set quotas', 'admin-toggle');
+    const all = node('input'); all.type = 'checkbox'; all.checked = false; all.id = 'admin-default-quota-all';
+    allLabel.appendChild(all);
+    form.append(unlimitedLabel, allLabel, node('p', 'Applying to all replaces custom quotas with this default. Today’s usage and extra recharges are kept.', 'admin-help'));
+    form.appendChild(button('Save default quota', async () => {
+      if (!unlimited.checked && (!amount.reportValidity() || !amount.value.trim() || !Number.isFinite(Number(amount.value)) || Number(amount.value) < 0)) {
+        throw Error('Enter 0 or a positive USD amount, or select Unlimited.');
+      }
+      await api('/admin/users/default-quota', 'PATCH', {daily_api_limit:unlimited.checked ? null : Number(amount.value), apply_to_all:all.checked});
+      message(all.checked ? 'Default quota saved and applied to all users.' : 'Default quota saved. Custom user quotas are retained.');
+      await refreshUsers();
+    }));
+    box.appendChild(form);
+  }
   async function refreshUsers() {
     const box = document.getElementById('admin-users');
-    const users = await api('/admin/users');
+    const [users, quota] = await Promise.all([api('/admin/users'), api('/admin/users/default-quota')]);
+    renderDefaultQuota(quota);
     const count = document.getElementById('admin-count-users');
     if (count) count.textContent = String(users.length);
     box.replaceChildren();
@@ -214,7 +244,7 @@
       const allowance = user.daily_api_limit === undefined ? 0.5 : user.daily_api_limit;
       const credit = Number(user.daily_api_credit || 0);
       const remaining = allowance === null ? '' : ` · $${Math.max(0,Number(allowance)+credit-Number(user.daily_api_spent || 0)).toFixed(2)} remaining today`;
-      row.appendChild(node('p', `Shared API allowance: ${allowance === null ? 'Unlimited' : `$${Number(allowance).toFixed(2)} / day`} · $${Number(user.daily_api_spent || 0).toFixed(4)} used or reserved today${credit ? ` · +$${credit.toFixed(2)} recharged today` : ''}${remaining}`, 'admin-help'));
+      row.appendChild(node('p', `Shared API allowance: ${allowance === null ? 'Unlimited' : `$${Number(allowance).toFixed(2)} / day`}${user.uses_default_quota ? ' (default)' : ''} · $${Number(user.daily_api_spent || 0).toFixed(4)} used or reserved today${credit ? ` · +$${credit.toFixed(2)} recharged today` : ''}${remaining}`, 'admin-help'));
       if (allowance !== null) row.appendChild(button('Recharge quota', () => {
         const form = node('div',undefined,'admin-editor');
         const amount = field(form,'Extra allowance for today (USD)','0.50','number');
@@ -255,7 +285,8 @@
             throw Error('Enter 0 or a positive USD amount, or select Unlimited.');
           }
           const data = Object.fromEntries(Object.entries(inputs).map(([key, input]) => [key, input.value]));
-          data.daily_api_limit = unlimited.checked ? null : Number(allowanceInput.value);
+          const nextAllowance = unlimited.checked ? null : Number(allowanceInput.value);
+          if (!user.uses_default_quota || nextAllowance !== allowance) data.daily_api_limit = nextAllowance;
           if (!access.disabled) data.admin_status = access.value || null;
           await api(`/admin/users/${user.id}`, 'PATCH', data);
           message('User changes saved.'); await refreshUsers();
@@ -386,10 +417,11 @@
     if (deckPanel && box.contains?.(deckPanel)) box.parentElement.appendChild(deckPanel);
     box.replaceChildren(); deviceCards.clear();
     for (const device of visible) {
-      const row = card(device.device_name, `${device.status} · ${device.output_type || device.output_format || 'Instruction format pending'}`);
+      const status = `${device.status==='documentation_unavailable' ? 'documentation unavailable' : device.status}${device.scope_pending ? ' · scope check pending' : ''}`;
+      const row = card(device.device_name, `${status} · ${device.output_type || device.output_format || 'Instruction format pending'}`);
       row.classList.toggle('is-search-match', !!query);
       highlight(row.children[0], device.device_name, query);
-      highlight(row.children[1], `${device.status} · ${device.output_type || device.output_format || 'Instruction format pending'}`, query);
+      highlight(row.children[1], `${status} · ${device.output_type || device.output_format || 'Instruction format pending'}`, query);
       const features = node('p', undefined, 'admin-tags'); highlight(features, (device.features || []).join(' · ') || 'Features not yet documented', query);
       row.appendChild(features);
       for (const constraint of device.constraints || []) {
@@ -418,8 +450,46 @@
     if (!box.children.length) box.appendChild(node('p', 'No matching devices. Discovered devices will appear here.'));
   }
   function renderDevices() {renderDeviceCards();}
+  let integrationRequestsSnapshot = null;
+  const integrationRequestDrafts = new Map();
+  async function refreshIntegrationRequests() {
+    const box=document.getElementById('admin-integration-requests');
+    if (!box) return;
+    try {
+      const requests=await api('/admin/devices/integration-requests');
+      const snapshot=JSON.stringify(requests);
+      if (snapshot===integrationRequestsSnapshot) return;
+      integrationRequestsSnapshot=snapshot;
+      box.replaceChildren();
+      if (!requests.length) {box.textContent='No integration requests.';return;}
+      const labels={pending:'Awaiting review',reviewing:'Checking evidence',integrated:'Integrated',declined:'Declined',not_verified:'Further evidence needed',documentation_unavailable:'Documentation unavailable',failed:'Check failed'};
+      for (const request of requests) {
+        const row=card(request.device_name,`${labels[request.status] || request.status} · ${request.email || 'User'}`);
+        row.appendChild(node('p',request.reason));
+        if (request.reference_url) {
+          const link=node('a','Submitted documentation');
+          link.href=request.reference_url;link.target='_blank';link.rel='noopener noreferrer';row.appendChild(link);
+        }
+        if (request.review_note) row.appendChild(node('p',request.review_note,'admin-help'));
+        if (!['reviewing','integrated'].includes(request.status)) {
+          const note=field(row,'Review note',integrationRequestDrafts.get(request.id) || '', 'textarea');
+          note.maxLength=2000;
+          note.addEventListener('input',()=>integrationRequestDrafts.set(request.id,note.value));
+          const act=async action=>{
+            const result=await api(`/admin/devices/integration-requests/${request.id}`,'POST',{action,note:note.value});
+            integrationRequestDrafts.delete(request.id);
+            message(result.message);await refreshIntegrationRequests();await refreshDevices();
+          };
+          row.append(button('Recheck and integrate',()=>act('recheck')),button('Decline',()=>act('decline')));
+        }
+        box.appendChild(row);
+      }
+    } catch (error) {integrationRequestsSnapshot=null;box.textContent=error.message;}
+  }
   async function refreshDevices({quiet = false} = {}) {
-    const rows = await api('/admin/devices');
+    const [rows, state] = await Promise.all([api('/admin/devices'), api('/devices/catalog')]);
+    renderCatalogProgress(state);
+    await refreshIntegrationRequests();
     if (quiet && JSON.stringify(rows) === JSON.stringify(deviceRows)) return;
     deviceRows = rows;
     const count = document.getElementById('admin-count-devices');
@@ -434,14 +504,23 @@
   document.getElementById('admin-refresh-devices').addEventListener('click', () => refreshDevices().catch(error=>message(error.message,true)));
   const resetButtons = ['admin-reset-db'].map(id => document.getElementById(id)).filter(Boolean);
   const updateButtons = ['admin-update-db'].map(id => document.getElementById(id)).filter(Boolean);
-  function disableCatalogActions(disabled) {for (const button of [...resetButtons, ...updateButtons]) button.disabled = disabled;}
+  const sanitizeButton = document.getElementById('admin-sanitize-db');
+  function disableCatalogActions(disabled) {for (const button of [...resetButtons, ...updateButtons, sanitizeButton].filter(Boolean)) button.disabled = disabled;}
   async function refreshCatalogViews() {await refreshDevices();}
   let rebuildTimer;
+  function renderCatalogProgress(state) {
+      const counts = state.counts || {};
+      document.getElementById('admin-catalog-progress').textContent = `Device database ${state.status}: ${counts.ready || 0} ready · ${(counts.discovered || 0) + (counts.documentation_unavailable || 0)} identified, awaiting documentation · ${state.updating || 0} checking online · ${(counts.queued || 0) + (counts.building || 0)} being prepared · ${(counts.failed || 0) + (state.update_errors || 0)} need retry.`;
+      const history = state.history || {};
+      const discovery = history['liquid-handler-discovery'] || {};
+      const update = history['liquid-handler-catalog'] || {};
+      const date = value => value ? new Date(value).toLocaleString() : 'never recorded';
+      document.getElementById('admin-catalog-progress').textContent += ` Last discovery attempt: ${date(discovery.attempted_at)}. Last discovery completed: ${date(discovery.completed_at)}. Last profile update attempt: ${date(update.attempted_at)}.`;
+  }
   async function followDatabaseRebuild() {
     try {
       const state = await api('/devices/catalog');
-      const counts = state.counts || {};
-      document.getElementById('admin-catalog-progress').textContent = `Device database ${state.status}: ${counts.ready || 0} ready · ${counts.discovered || 0} identified, awaiting documentation · ${state.updating || 0} checking online · ${(counts.queued || 0) + (counts.building || 0)} being prepared · ${(counts.failed || 0) + (state.update_errors || 0)} need retry.`;
+      renderCatalogProgress(state);
       if (['complete', 'failed'].includes(state.status)) {disableCatalogActions(false); return;}
       rebuildTimer = setTimeout(async () => {
         try {await refreshCatalogViews(); await followDatabaseRebuild();}
@@ -449,6 +528,17 @@
       }, 3000);
     } catch (error) {disableCatalogActions(false); message(error.message, true);}
   }
+  sanitizeButton?.addEventListener('click', async () => {
+    if (!confirm('Sanitize the device catalog? This deletes incomplete automatic entries outside the discovery shortlist, confirmed non-robot entries and incomplete unrequested unverified entries, including their aliases, shared decks, hardware catalogs and cached profiles. Ready robots, explicit user requests, and devices protected by pending or permitted integration requests are retained. Saved protocols, chats and personal decks are preserved.')) return;
+    disableCatalogActions(true);
+    try {
+      const result = await api('/admin/devices/sanitize', 'POST', {});
+      window.adminDeckEditor?.close?.({discard:true});
+      deviceForms.clear(); deviceEditVisible.clear();
+      message(result.message); await refreshCatalogViews();
+    } catch (error) {message(error.message, true);}
+    finally {disableCatalogActions(false);}
+  });
   for (const resetButton of resetButtons) resetButton.addEventListener('click', async () => {
     if (!confirm('RESET DB removes every device from the shared catalog, including aliases, profiles, hardware catalogs and default decks, then starts discovery again from scratch. Users, chats, saved protocols and personal decks are preserved. Protocols retain private layout snapshots. Reset the device catalog?')) return;
     disableCatalogActions(true);
@@ -511,7 +601,7 @@
     box.replaceChildren();
     const checked = data.catalog?.checked_at ? new Date(data.catalog.checked_at).toLocaleString() : 'never';
     box.appendChild(node('p', `Prices in USD per 1M tokens (input · cached input · output), Standard tier, from OpenAI's pricing page. Last checked: ${checked}.`, 'admin-help'));
-    if (data.catalog?.price_error) box.appendChild(node('p', `Prices could not be updated (${data.catalog.price_error}); the last known prices are shown and the update is retried hourly.`, 'is-error'));
+    if (data.catalog?.price_error) box.appendChild(node('p', `Prices could not be updated (${data.catalog.price_error}); the last known prices are shown. The next automatic attempt is in 24 hours; you can also refresh manually.`, 'is-error'));
     for (const role of data.roles) {
       const row = card(role.label, role.detail);
       const select = node('select'); select.setAttribute('aria-label', `${role.label} model`);

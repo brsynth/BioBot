@@ -63,7 +63,17 @@ def daily_limit(cursor, user):
     if row is None:
         raise BudgetError('Your account is no longer available. Please sign in again.')
     setting = row[0]
-    return DEFAULT_LIMIT if setting is None else (None if setting['usd'] is None else Decimal(str(setting['usd'])))
+    if setting is None:
+        return default_limit(cursor)
+    return None if setting['usd'] is None else Decimal(str(setting['usd']))
+
+
+def default_limit(cursor):
+    cursor.execute("SELECT value FROM app_settings WHERE key='default_daily_api_limit'")
+    row = cursor.fetchone()
+    if row is None:
+        return DEFAULT_LIMIT
+    return None if row[0]['usd'] is None else Decimal(str(row[0]['usd']))
 
 
 def validate_limit(value):

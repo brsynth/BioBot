@@ -50,8 +50,8 @@ class AutomaticModelUpdatesTest(unittest.TestCase):
     def changes(self, candidates, mode="always", role="main", current="gpt-5.6-sol"):
         return model_settings._auto_updates({role: current}, {role: mode}, candidates)
 
-    def test_default_is_new_documentation_sol_with_updates_opt_in(self):
-        self.assertEqual(model_settings.ROLES["documentation"][1], "gpt-6.2-sol")
+    def test_default_is_documentation_luna_with_updates_opt_in(self):
+        self.assertEqual(model_settings.ROLES["documentation"][1], "gpt-6-luna")
         self.assertEqual(model_settings._auto_updates({}, {}, [self.model("gpt-9-sol")]), {})
 
     def test_newest_same_class_selected_even_if_more_expensive_in_always_mode(self):

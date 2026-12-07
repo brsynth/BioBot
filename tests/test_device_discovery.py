@@ -34,14 +34,15 @@ def workspace():
 
 
 class DiscoveryTests(unittest.TestCase):
-    def test_non_liquid_programmable_device_is_accepted(self):
+    def test_non_liquid_programmable_device_is_rejected(self):
         client = Mock()
         client.with_options.return_value = client
         client.responses.create.return_value.output_text = json.dumps({
-            'status': 'valid', 'is_programmable_biology_device': True, 'is_liquid_handler': False,
+            'status': 'valid', 'is_programmable_biology_device': True, 'is_liquid_handling_robot': False,
             'device_id': 'maker_model7', 'name': 'Maker Model7', 'manufacturer': 'Maker', 'model': 'Model7'})
         with patch.object(engine, 'get_openai_client', return_value=client):
-            self.assertEqual(engine.dispatch_device('Maker Model7', [], 'key')['device_id'], 'maker_model7')
+            with self.assertRaisesRegex(ValueError, 'programmable liquid handling robot'):
+                engine.dispatch_device('Maker Model7', [], 'key')
 
     def test_spatial_geometry_survives_cleaning_and_protocol_overlay(self):
         state = library.clean_layout(workspace())

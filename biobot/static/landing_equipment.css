@@ -35,8 +35,7 @@ body.workspace-app.clean-shell #admin-workspace-link {display:none!important}
 .landing-history-toggle {display:none;border:0;background:transparent;color:var(--text-secondary);width:38px;height:38px;border-radius:50%;place-items:center;align-items:center;justify-content:center;cursor:pointer;padding:0}
 body.workspace-app.clean-shell .app-banner .landing-history-toggle {display:grid;margin-left:0}
 body.workspace-app.clean-shell .account-menu {margin-left:auto}
-body.workspace-app.clean-shell .account-menu > summary {background:transparent;color:var(--text-secondary)}
-.landing-history-toggle:hover,body.workspace-app.clean-shell .account-menu > summary:hover {background:var(--protocol-soft)}
+.landing-history-toggle:hover {background:var(--protocol-soft)}
 .landing-history-toggle:focus-visible {outline:2px solid var(--accent);outline-offset:3px}
 body.workspace-app.clean-shell .sidebar {display:none}
 body.workspace-app.clean-shell .sidebar.open {display:flex;position:fixed;inset:calc(var(--banner-height) + 8px) 20px auto auto;width:min(300px,calc(100vw - 40px));min-width:0;max-height:calc(100dvh - var(--banner-height) - 75px);padding:20px;box-sizing:border-box;transform:none;border:0;border-radius:12px;box-shadow:var(--shadow-lg);z-index:1601;background:var(--bg-elevated);overflow-y:auto}
@@ -106,4 +105,12 @@ body.clean-shell:not(.landing) .app-banner .brand .bench-drop {animation-name:ch
 @media(prefers-reduced-motion:reduce) {
   body.clean-shell:not(.landing) .app-banner .brand .bench-carriage,
   body.clean-shell:not(.landing) .app-banner .brand .bench-drop {animation:none}
+}
+
+/* Help opens below its summary without changing the centered composer height. */
+body.landing .getting-started {position:relative}
+body.landing .getting-started[open] > .getting-started-content {
+  position:absolute;top:calc(100% + 8px);left:0;right:0;z-index:4;
+  padding:12px 16px;border:1px solid var(--border-light);border-radius:10px;
+  background:var(--bg-elevated);box-shadow:var(--shadow-lg);
 }

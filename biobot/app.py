@@ -1,4 +1,4 @@
-__version__ = "1.6.0"
+__version__ = "1.8.0-rc.15"
 
 from flask import Flask, request, jsonify, render_template, redirect, url_for, session, flash, Response, stream_with_context
 import uuid
@@ -322,6 +322,9 @@ def login():
             flash("Incorrect email or password.", "error")
             return redirect("/login")
 
+    if session.get('user'):
+        nxt = request.args.get('next', '')
+        return redirect(nxt if nxt.startswith('/') and not nxt.startswith('//') else '/')
     return render_template("login.html")
 
 
@@ -510,7 +513,7 @@ def admin_devices():
     if not _admin_or_403():
         return jsonify({"error": "Admins only"}), 403
     from admin_console import devices
-    return jsonify(devices())
+    return jsonify(devices(include_pending_scope=True))
 
 
 @app.route("/admin/devices/<device_id>/regenerate", methods=["POST"])
@@ -547,6 +550,22 @@ def admin_users():
         return jsonify({"error": "Admins only"}), 403
     from admin_console import users
     return jsonify([{**row, "server_owner": is_owner(row["email"])} for row in users()])
+
+
+@app.route('/admin/users/default-quota', methods=['GET', 'PATCH'])
+def admin_default_user_quota():
+    from admin_console import default_user_quota, set_default_user_quota
+    if request.method == 'GET':
+        if not _admin_or_403():
+            return jsonify({'error': 'Admins only'}), 403
+        return jsonify(default_user_quota())
+    actor, error = _admin_write()
+    if error:
+        return error
+    try:
+        return jsonify(set_default_user_quota(request.get_json(silent=True), actor))
+    except ValueError as error:
+        return jsonify({'error': str(error)}), 400
 
 
 @app.route("/admin/survey", methods=["GET"])
@@ -591,7 +610,7 @@ def admin_survey_run(user_id):
         if not row:
             return jsonify({'error':'No linked device script.'}), 404
         response = jsonify({'protocol':decrypt_message(row['protocol']),'code':decrypt_message(row['code']),
-            'format':row['format'],'generated_at':row['generated_at'].isoformat(),'chat_id':row['chat_id']})
+            'format':row['format'],'generated_at':row['generated_at'].isoformat() if row['generated_at'] else None,'chat_id':row['chat_id']})
         response.headers['Cache-Control'] = 'no-store'
         return response
     finally:
@@ -706,7 +725,23 @@ def admin_update_device_database():
         api_key, _ = _deck_request_context({}, actor)
         count = update_device_database(actor, api_key)
         return jsonify({'success': True, 'queued': count,
-            'message': 'Checking existing equipment online and searching for new programmable instruments. Administrator corrections and saved decks are preserved.'}), 202
+            'message': 'Checking existing equipment online and searching the automatic device shortlist. Administrator corrections and saved decks are preserved.'}), 202
+    except Busy as error:
+        return jsonify({'error': str(error)}), 409
+    except ValueError as error:
+        return jsonify({'error': str(error)}), 400
+
+
+@app.route("/admin/devices/sanitize", methods=["POST"])
+def admin_sanitize_device_database():
+    actor, error = _admin_write()
+    if error:
+        return error
+    from admin_console import sanitize_device_database, Busy
+    try:
+        count = sanitize_device_database(actor)
+        return jsonify({'success': True, 'removed': count,
+            'message': f'Deleted {count} devices and their shared records from the database. Incomplete automatic entries outside the shortlist were removed; ready robots and explicit user requests were retained. Saved user work is preserved.'})
     except Busy as error:
         return jsonify({'error': str(error)}), 409
     except ValueError as error:
@@ -864,7 +899,7 @@ def _survey_runs(conn, user_id, assigned_at):
 @app.route("/survey/<kind>", methods=["GET", "POST"])
 def survey(kind='student'):
     """One task-based questionnaire for every authenticated user."""
-    from surveys import incomplete, page_answers, GENERATED
+    from surveys import incomplete, page_answers, GENERATED, script_attachment, UPLOAD_LIMIT
     from survey_tasks import lock_user, assign, submit, TaskUnavailable
     if kind not in ('student','regular'):
         return 'Survey not found', 404
@@ -893,6 +928,20 @@ def survey(kind='student'):
         runs = _survey_runs(conn,user_id,task['assigned_at'])
         rows = fetchall_dict(conn, "SELECT question_id, answer FROM survey_responses WHERE user_id=%s AND survey_kind=%s", (user_id,kind))
         answers = {r["question_id"]: r["answer"] or "" for r in rows}
+        # Attachments stay scoped to the current account/task in survey_responses.
+        attachment = json.loads(decrypt_message(answers['protocol_upload'])) if answers.get('protocol_upload') else None
+        upload_error = None
+        if request.method == 'POST' and request.files.get('protocol_file') and request.form.get('attempt_outcome') == GENERATED:
+            uploaded = request.files['protocol_file']
+            try:
+                identifier, payload = script_attachment(uploaded.filename, uploaded.read(UPLOAD_LIMIT + 1))
+                attachment = json.loads(payload)
+                answers['protocol_upload'] = encrypt_message(payload)
+                answers['uploaded_run'] = identifier
+            except ValueError as error:
+                upload_error = str(error)
+        if attachment and answers.get('uploaded_run'):
+            runs[answers['uploaded_run']] = 'Uploaded file: ' + attachment['name']
         reachable = next((p for p in range(1, len(pages) + 1) if incomplete(pages[p-1], answers)), len(pages) + 1)
         show_done = request.method == 'GET' and task['submitted_at'] and reachable > len(pages) and 'page' not in request.args
         if request.args.get("done") or show_done:
@@ -908,31 +957,46 @@ def survey(kind='student'):
             return redirect(f"{base}?page={reachable}")
         if request.method == "POST":
             sent = {q["id"]: "; ".join(request.form.getlist(q["id"])).strip() for q in pages[page - 1]["questions"]}
+            if page == 1 and attachment and request.files.get('protocol_file') and not upload_error and sent.get('attempt_outcome') == GENERATED:
+                sent['protocol_run'] = answers['uploaded_run']
             values, errors = page_answers(pages[page-1],sent,answers,runs)
+            if upload_error:
+                flash(upload_error, 'error')
+                errors.append(upload_error)
+            if page == 1:
+                values['protocol_upload'] = answers.get('protocol_upload', '') if sent.get('attempt_outcome') == GENERATED else ''
+                values['uploaded_run'] = answers.get('uploaded_run', '') if sent.get('attempt_outcome') == GENERATED else ''
             updated_answers = {**answers,**values}
-            for q in pages[page - 1]["questions"]:
+            for question_id, answer in values.items():
                 execute(conn, """INSERT INTO survey_responses (user_id, survey_kind, question_id, answer) VALUES (%s, %s, %s, %s)
                                  ON CONFLICT (user_id, survey_kind, question_id) DO UPDATE SET answer = EXCLUDED.answer, updated_at = NOW()""",
-                        (user_id, kind, q["id"], values[q['id']]))
+                        (user_id, kind, question_id, answer))
             if page == len(pages) and request.form.get('go') != 'back' and not any(
                     incomplete(p, updated_answers) for p in pages) and not errors:
                 from survey_results import record_submission
                 run = None
                 if updated_answers.get('attempt_outcome') == GENERATED:
-                    run = fetchone_dict(conn,'''SELECT * FROM protocol_exports
-                        WHERE user_id=%s AND protocol_hash=%s AND finished >= %s''',
-                        (user_id,updated_answers.get('protocol_run'),task['assigned_at']))
+                    if attachment and updated_answers.get('protocol_run') == answers.get('uploaded_run'):
+                        # Upload provenance remains explicit; no generation time is invented.
+                        run = {'protocol_hash': answers['uploaded_run'], 'format': 'uploaded text',
+                               'code': encrypt_message(attachment['code'])}
+                    else:
+                        run = fetchone_dict(conn,'''SELECT * FROM protocol_exports
+                            WHERE user_id=%s AND protocol_hash=%s AND finished >= %s''',
+                            (user_id,updated_answers.get('protocol_run'),task['assigned_at']))
                     if not run:
                         conn.commit()
-                        flash('Select a device script generated in your own account after this task was assigned, or report an unsuccessful attempt.','error')
+                        flash('Select a generated device script or upload your downloaded script file.','error')
                         return redirect(f'{base}?page=1')
                 record_submission(conn, user_id, kind, run)
-                submit(conn, task, updated_answers, run)
+                submitted_answers = {key: value for key, value in updated_answers.items()
+                                     if key not in ('protocol_upload', 'uploaded_run')}
+                submit(conn, task, submitted_answers, run)
             conn.commit()
             if request.form.get("go") == "back":
                 return redirect(f"{base}?page={max(1,page - 1)}")
             if incomplete(pages[page-1], updated_answers) or errors:
-                flash('Please answer every required question using the available choices. Select a script from your own account when applicable.', 'error')
+                flash('Please answer every required question using the available choices. Select a generated script or upload your downloaded script when applicable.', 'error')
                 return redirect(f"{base}?page={page}")
             return redirect(f"{base}?page={page + 1}" if page < len(pages) else f"{base}?done=1")
         conn.commit()
@@ -1274,7 +1338,7 @@ def mark_chat_read(chat_id):
         execute(conn, """UPDATE chat_names c SET device_job_seen=TRUE WHERE c.chat_id=%s AND c.user_id=%s
                         AND EXISTS (SELECT 1 FROM device_catalog_jobs j LEFT JOIN device_catalog_jobs canonical
                           ON canonical.lookup_key=j.canonical_key WHERE j.lookup_key=c.device_job
-                          AND COALESCE(canonical.status,j.status) IN ('ready','failed'))""", (chat_id,user_id),commit=True)
+                          AND COALESCE(canonical.status,j.status) IN ('ready','failed','documentation_unavailable'))""", (chat_id,user_id),commit=True)
     finally:
         conn.close()
     return jsonify({"success": True})
@@ -1393,9 +1457,9 @@ def chat_stream(chat_id):
             execute(conn, "UPDATE chat_names SET device_name = %s WHERE chat_id = %s AND user_id = %s AND device_name IS NULL", (device, chat_id, user_id))
         preparing_device_job = stored.get("device_job") if stored else None
         if device and not preparing_device_job:
-            # Each request on a device also checks online for new or changed documentation (background, next requests benefit).
+            # Prepared catalog devices reuse local documentation during ordinary chats.
             from documentation_index import preload_documentation
-            preload_documentation(device, user_api_key)
+            preload_documentation(device, user_api_key, check_updates=False)
 
         encrypted_prompt = encrypt_message(user_message)
         if edit_id is not None:
@@ -1476,7 +1540,10 @@ def chat_stream(chat_id):
                 while entry['status'] != 'ready':
                     if entry.get('incomplete'):
                         raise ValueError('Choose an exact physical model for this protocol.')
-                    if entry['status'] == 'failed':
+                    if entry['status']=='documentation_unavailable':
+                        from documentation_text import DocumentationUnavailable
+                        raise DocumentationUnavailable(entry.get('error') or 'Device documentation is unavailable.')
+                    if entry['status'] in {'failed','excluded'}:
                         raise ValueError(entry.get('error') or 'Could not prepare the selected device.')
                     yield "__STATUS__:" + entry.get('message', 'Preparing your device workspace…') + "\n"
                     if stop.is_set():
@@ -1541,9 +1608,15 @@ def chat_stream(chat_id):
             if stop.is_set():
                 return
             import sys
-            print(f"Stream error: {e}", file=sys.stderr, flush=True)
+            from documentation_text import DocumentationUnavailable
+            if isinstance(e,DocumentationUnavailable):
+                app.logger.info('Device documentation unavailable during preparation: %s',e)
+            else:
+                print(f"Stream error: {e}", file=sys.stderr, flush=True)
             error_msg = str(e).lower()
-            if isinstance(e, BudgetError) or "allowance" in error_msg:
+            if isinstance(e,DocumentationUnavailable):
+                reply = str(e)
+            elif isinstance(e, BudgetError) or "allowance" in error_msg:
                 reply = str(e)
             elif "auth" in error_msg or "api key" in error_msg or "401" in error_msg or "403" in error_msg:
                 reply = "Your API key appears to be invalid or expired. Please update it in Settings."
@@ -2141,6 +2214,59 @@ def _track_device_preparation(user_id, result):
         conn.close()
 
 
+@app.route('/devices/integration-requests', methods=['GET','POST'])
+def device_integration_requests():
+    user_id = session.get('user')
+    if not user_id:
+        return jsonify({'error':'Sign in to request device integration.'}),403
+    from device_integration_requests import submit, list_requests
+    if request.method=='GET':
+        response = jsonify(list_requests(user_id))
+        response.headers['Cache-Control']='no-store'
+        return response
+    token = session.get('admin_csrf')
+    if not token or not secrets.compare_digest(str(request.headers.get('X-CSRF-Token','')),token):
+        return jsonify({'error':'Please reload the page before submitting your request.'}),403
+    if not request.is_json:
+        return jsonify({'error':'Expected JSON data.'}),400
+    try:
+        entry,created = submit(user_id,request.get_json(silent=True))
+        return jsonify({'request':entry,'created':created,
+            'message':'Integration request submitted for administrator review.' if created else 'You already have an open request for this model.'}),201 if created else 200
+    except ValueError as error:
+        return jsonify({'error':str(error)}),400
+
+
+@app.route('/admin/devices/integration-requests', methods=['GET'])
+def admin_device_integration_requests():
+    if not _admin_or_403():
+        return jsonify({'error':'Admins only'}),403
+    from device_integration_requests import list_requests
+    response=jsonify(list_requests())
+    response.headers['Cache-Control']='no-store'
+    return response
+
+
+@app.route('/admin/devices/integration-requests/<int:identifier>', methods=['POST'])
+def admin_review_device_integration_request(identifier):
+    actor,error = _admin_write()
+    if error:
+        return error
+    from device_integration_requests import review
+    from admin_console import Busy
+    data=request.get_json(silent=True) or {}
+    if not isinstance(data,dict):
+        return jsonify({'error':'Expected a review action and note.'}),400
+    try:
+        api_key = _deck_request_context({},actor)[0] if data.get('action')=='recheck' else None
+        review(identifier,actor,data.get('action'),data.get('note',''),api_key)
+        return jsonify({'success':True,'message':'Checking the submitted evidence and preparing the device if it qualifies.' if data.get('action')=='recheck' else 'Request declined.'}),202 if data.get('action')=='recheck' else 200
+    except Busy as error:
+        return jsonify({'error':str(error)}),409
+    except ValueError as error:
+        return jsonify({'error':str(error)}),400
+
+
 @app.route("/devices/validate", methods=["POST"])
 def validate_device():
     user_id = session.get("user")
@@ -2152,6 +2278,7 @@ def validate_device():
     if (not isinstance(name, str) or not 1 <= len(name.strip()) <= 20000
             or not isinstance(prompt, str) or not 1 <= len(prompt.strip()) <= 20000):
         return jsonify({"error": "Enter a biology device name and model."}), 400
+    from equipment_categories import DeviceScopeRejected
     try:
         api_key, _ = _deck_request_context({}, user_id)
         conn = get_db_connection()
@@ -2173,7 +2300,7 @@ def validate_device():
             result['chat_id'] = _track_device_preparation(user_id, result)
         if result["status"] == "ready":
             session["validated_device"] = {"name": result["name"], "device_id": result["device_id"]}
-        return jsonify(result), 200 if result["status"] == "ready" else 202
+        return jsonify(result), 400 if result["status"] == "excluded" else (200 if result["status"] == "ready" else 202)
 
     except DeviceIncomplete as error:
         from engine import list_device_models, matching_device_models
@@ -2193,6 +2320,8 @@ def validate_device():
         return jsonify({"incomplete": True, "scope": error.scope, "query": error.query,
                         "message": str(error), "options": options, "choices": choices,
                         "options_source": "online" if discovered else "saved"})
+    except DeviceScopeRejected as error:
+        return jsonify({'error':str(error),'integration_request_allowed':True,'integration_device':error.device}),400
     except ValueError as error:
         return jsonify({"error": str(error)}), 400
     except Exception:
@@ -2535,6 +2664,20 @@ def export_protocol():
     return jsonify(reply)
 
 
+@app.route("/protocol/export_as", methods=["POST"])
+def export_protocol_as():
+    """The protocol in another lab-automation format (exporters.FORMATS), translated without an LLM."""
+    import exporters, protocol_lang
+    if not session.get("user"):
+        return jsonify({"error": "Not logged in"}), 403
+    data = request.get_json(silent=True) or {}
+    try:
+        code, ext = exporters.export(data.get("protocol") or "", data.get("format"))
+    except protocol_lang.ProtocolError as error:
+        return jsonify({"error": str(error)}), 400
+    return jsonify({"code": code, "ext": ext})
+
+
 @app.route("/protocol/exports", methods=["GET"])
 def running_exports():
     """Chats whose code is being generated, for the activity dots in the chat history."""
@@ -2807,8 +2950,9 @@ def _invalidate_rag_cache(platform):
 # The schema is initialized by init_db.py before the web server starts.
 # Without a deployment key, the first authenticated device-list request starts it.
 if os.environ.get("BIOBOT_TEST_DB") != "1":
-    from device_catalog import start_catalog
+    from device_catalog import start_catalog, start_daily_update
     start_catalog()
+    start_daily_update()
     from model_settings import start_daily_refresh
     start_daily_refresh(lambda: get_api_key(required=False))
 

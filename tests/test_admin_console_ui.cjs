@@ -5,7 +5,7 @@ const vm = require('node:vm');
 const source = fs.readFileSync(`${__dirname}/../biobot/static/admin_console.js`, 'utf8');
 const tick = () => new Promise(setImmediate);
 
-function setup({users = [{id:1,first_name:'First',email:'admin@example.test',admin_status:'approved'}], devices = [], models = null,
+function setup({users = [{id:1,first_name:'First',email:'admin@example.test',admin_status:'approved'}], devices = [], integrationRequests = [], models = null, catalog = {status:'complete', counts:{}},
                 survey = {users:[],questions:[],tracking_started_at:'2026-12-02T12:00:00Z'}} = {}) {
   class Element {
     constructor(tag='div') {this.tagName=tag;this.children=[];this.events={};this.attributes={};this.value='';this.dataset={};this.textContent='';
@@ -25,7 +25,7 @@ function setup({users = [{id:1,first_name:'First',email:'admin@example.test',adm
   get('admin-panel-devices').append(get('admin-devices'),get('admin-device-deck'));
   const timers=new Map(), calls=[];
   let serial=0;
-  const state={devices,models,survey,studentSurvey:{users:[],questions:[],tracking_started_at:'2026-12-02T12:00:00Z'},
+  const state={devices,integrationRequests,models,survey,defaultQuota:0.5,studentSurvey:{users:[],questions:[],tracking_started_at:'2026-12-02T12:00:00Z'},
     studentRun:{protocol:'{"program":[]}',code:'print("Student script")',generated_at:'2026-12-02T12:00:00Z'},modelError:false};
   const context=vm.createContext({document:{getElementById:get,createElement:tag=>new Element(tag),body:{dataset:{userId:'1'}}},window:{},AbortController,
     Option:class extends Element {constructor(text,value,defaultSelected,selected){super('option');this.textContent=text;this.value=value;this.selected=selected;}},
@@ -33,6 +33,17 @@ function setup({users = [{id:1,first_name:'First',email:'admin@example.test',adm
     fetch:async(url,options)=>{
       calls.push({url,options});
       let data=url==='/admin/users' ? users : state.devices;
+      if(url==='/admin/users/default-quota') {
+        if(options.method==='PATCH') {
+          const body=JSON.parse(options.body); state.defaultQuota=body.daily_api_limit;
+          for(const user of users) if(body.apply_to_all || user.uses_default_quota) {
+            user.daily_api_limit=state.defaultQuota; user.uses_default_quota=true;
+          }
+        }
+        data={daily_api_limit:state.defaultQuota};
+      }
+      if(url==='/devices/catalog') data=catalog;
+      if(url==='/admin/devices/integration-requests') data=state.integrationRequests;
       if(url==='/admin/survey') data=state.survey;
       if(url==='/admin/survey?kind=student') data=state.studentSurvey;
       if(/^\/admin\/survey\/\d+\/run$/.test(url)) data=state.studentRun;
@@ -62,6 +73,20 @@ function setup({users = [{id:1,first_name:'First',email:'admin@example.test',adm
   const text=node=>node.textContent+' '+node.children.map(text).join(' ');
   return {context,get,timers,calls,state,text};
 }
+
+test('Devices shows persisted discovery and update dates when administration opens',async()=>{
+  const {context,get}=setup({catalog:{status:'complete',counts:{ready:3},history:{
+    'liquid-handler-discovery':{attempted_at:'2026-12-03T10:00:00Z',completed_at:'2026-12-03T11:00:00Z'},
+    'liquid-handler-catalog':{attempted_at:'2026-12-01T10:00:00Z'}
+  }}});
+  await context.window.adminConsole.open();
+  const progress=get('admin-catalog-progress').textContent;
+  assert.match(progress,/3 ready/);
+  assert.match(progress,/Last discovery attempt:/);
+  assert.match(progress,/Last discovery completed:/);
+  assert.match(progress,/Last profile update attempt:/);
+  assert.doesNotMatch(progress,/never recorded/);
+});
 
 test('Survey tab loads per-user milestones and answers on demand and filters by identity',async()=>{
   const stamp='2026-12-02T12:34:56+00:00';
@@ -400,4 +425,112 @@ test('Users tab recharges one user for today without changing the daily limit',a
   assert.equal(users[0].daily_api_credit,undefined);
   assert.equal(users[1].daily_api_limit,0.5);
   assert.match(w.text(w.get('admin-users').children[1]),/0.75 remaining today/);
+});
+
+test('uploaded survey scripts show their provenance and hide attachment storage fields',async()=>{
+  const w=setup({survey:{questions:[],users:[{id:2,first_name:'Participant',answers:[],
+    submissions:[{id:12,version:1,task_id:'task',submitted_at:'2026-12-03T12:00:00Z',
+      task_text:'Transfer water',has_script:true,answers:{protocol_run:'upload:abc',
+        protocol_upload:'encrypted:private-attachment',uploaded_run:'upload:abc'}}]}]}});
+  const originalFetch=w.context.fetch;
+  w.context.fetch=async(url,options)=>url==='/admin/survey/2/run?submission=12'
+    ? {ok:true,json:async()=>({code:'print("Uploaded script")',protocol:null,generated_at:null,format:'uploaded text'})}
+    : originalFetch(url,options);
+  w.context.window.adminConsole.selectTab('survey');await tick();
+  const find=node=>node.tagName==='button'&&node.textContent==='View linked script' ? node
+    : node.children.map(find).find(Boolean);
+  assert.match(w.text(w.get('admin-survey')),/Participant-uploaded script/);
+  assert.doesNotMatch(w.text(w.get('admin-survey')),/encrypted:private-attachment|uploaded_run|protocol_upload/);
+  await find(w.get('admin-survey')).events.click();
+  assert.match(w.text(w.get('admin-survey')),/Uploaded script/);
+  assert.match(w.text(w.get('admin-survey')),/generation date unverified/);
+  assert.doesNotMatch(w.text(w.get('admin-survey')),/Protocol definition|1970/);
+});
+
+
+test('Sanitize confirms scope, sends protected cleanup and refreshes devices', async()=>{
+  const w=setup();
+  await w.context.window.adminConsole.open();
+  let confirmations=0;
+  w.context.confirm=message=>{confirmations++;assert.match(message,/unverified/);return false;};
+  await w.get('admin-sanitize-db').events.click();
+  assert.equal(w.calls.filter(call=>call.url==='/admin/devices/sanitize').length,0);
+  w.context.confirm=()=>true;
+  w.context.fetch=async(url, options)=>{
+    w.calls.push({url,options});
+    return {ok:true,json:async()=>url==='/admin/devices/sanitize' ? {success:true,removed:2,message:'Removed 2 devices.'} : []};
+  };
+  await w.get('admin-sanitize-db').events.click();
+  const request=w.calls.find(call=>call.url==='/admin/devices/sanitize');
+  assert.equal(request.options.method,'POST');
+  assert.equal(request.options.headers['X-CSRF-Token'],'csrf');
+  assert.equal(w.get('admin-sanitize-db').disabled,false);
+  assert.ok(w.calls.some(call=>call.url==='/admin/devices'));
+  assert.equal(confirmations,1);
+});
+
+
+test('prepared legacy devices show pending scope separately from readiness', async()=>{
+  const w=setup({devices:[{key:'legacy',device_id:'legacy',device_name:'Legacy robot',status:'ready',scope_pending:true}]});
+  await w.context.window.adminConsole.open();
+  assert.match(w.text(w.get('admin-devices')), /ready · scope check pending/);
+});
+
+
+test('device integration reviews preserve note drafts and send the administrator decision',async()=>{
+  const w=setup({integrationRequests:[{id:7,device_name:'Disputed robot',status:'pending',email:'user@example.test',reason:'Documented programmable transfers',reference_url:'https://maker.example/manual'}]});
+  await w.context.window.adminConsole.open();
+  const box=w.get('admin-integration-requests');
+  assert.match(w.text(box),/Disputed robot/);
+  assert.match(w.text(box),/Awaiting review/);
+  const card=box.children[0];
+  const label=card.children.find(child=>child.tagName==='label');
+  const note=label.children[0];note.value='Check chapter 4';note.events.input();
+  const recheck=card.children.find(child=>child.textContent==='Recheck and integrate');
+  w.context.fetch=async(url,options)=>{
+    w.calls.push({url,options});
+    if(url.endsWith('/7')) w.state.integrationRequests[0].status='reviewing';
+    const data=url==='/admin/devices/integration-requests' ? w.state.integrationRequests : url==='/admin/devices' ? [] : {};
+    return {ok:true,json:async()=>data};
+  };
+  await recheck.events.click();
+  const call=w.calls.find(call=>call.url==='/admin/devices/integration-requests/7');
+  assert.equal(call.options.headers['X-CSRF-Token'],'csrf');
+  assert.deepEqual(JSON.parse(call.options.body),{action:'recheck',note:'Check chapter 4'});
+  assert.match(w.text(box),/Checking evidence/);
+});
+
+
+test('global default quota preserves custom values unless apply to all is checked',async()=>{
+  const users=[{id:1,email:'default@example.test',daily_api_limit:0.5,uses_default_quota:true},
+    {id:2,email:'custom@example.test',daily_api_limit:0.25,uses_default_quota:false}];
+  const w=setup({users}); await w.context.window.adminConsole.open();
+  const controls=()=>{const flatten=root=>[root,...root.children.flatMap(flatten)];return flatten(w.get('admin-default-quota'));};
+  const byId=id=>controls().find(node=>node.id===id);
+  const save=()=>controls().find(node=>node.textContent==='Save default quota').events.click();
+  assert.equal(byId('admin-default-quota-all').checked,false);
+  byId('admin-default-quota-amount').value='1.25';await save();
+  assert.equal(users[0].daily_api_limit,1.25);assert.equal(users[1].daily_api_limit,0.25);
+  assert.match(w.get('admin-feedback').textContent,/Custom user quotas are retained/);
+  byId('admin-default-quota-amount').value='0';byId('admin-default-quota-all').checked=true;await save();
+  const body=JSON.parse(w.calls.filter(call=>call.url==='/admin/users/default-quota'&&call.options.method==='PATCH').at(-1).options.body);
+  assert.deepEqual(body,{daily_api_limit:0,apply_to_all:true});
+  assert.ok(users.every(user=>user.daily_api_limit===0&&user.uses_default_quota));
+  assert.equal(byId('admin-default-quota-all').checked,false);
+  byId('admin-default-quota-unlimited').checked=true;byId('admin-default-quota-unlimited').events.change();
+  assert.equal(byId('admin-default-quota-amount').disabled,true);await save();
+  assert.equal(w.state.defaultQuota,null);assert.ok(users.every(user=>user.daily_api_limit===null));
+});
+
+test('editing other user fields retains default quota inheritance',async()=>{
+  const w=setup({users:[{id:1,email:'user@example.test',daily_api_limit:0.5,uses_default_quota:true}]});
+  await w.context.window.adminConsole.open();
+  const flatten=root=>[root,...root.children.flatMap(flatten)];
+  const row=w.get('admin-users').children[0];
+  await flatten(row).find(item=>item.textContent==='Edit user').events.click();
+  const controls=flatten(row);
+  controls.find(item=>item.type==='number').value='0.5';
+  await controls.find(item=>item.textContent==='Save changes').events.click();
+  const body=JSON.parse(w.calls.find(call=>call.url==='/admin/users/1'&&call.options.method==='PATCH').options.body);
+  assert.equal(Object.hasOwn(body,'daily_api_limit'),false);
 });

@@ -2,6 +2,177 @@
 
 <!-- version list -->
 
+## v1.8.0-rc.15 (2026-12-07)
+
+### Bug Fixes
+
+- Quiet completed discovery checks on page refresh
+  ([`2f40939`](https://github.com/brsynth/BioBot/commit/2f40939994f375eddc07ce55ca8bae9244fd5987))
+
+### Features
+
+- Configure default user quota with optional bulk application
+  ([`888c6ba`](https://github.com/brsynth/BioBot/commit/888c6bad2ff499042cd0b66ba7ed7947fcd1d543))
+
+
+## v1.8.0-rc.14 (2026-12-07)
+
+### Bug Fixes
+
+- Keep questionnaire replies separate from generation output
+  ([`298e116`](https://github.com/brsynth/BioBot/commit/298e116efa35590a135b38a34881bc32fd5bf569))
+
+- Log catalog sanitization and preserve permitted integrations
+  ([`cc71077`](https://github.com/brsynth/BioBot/commit/cc71077cff067c4c14a77ec41ea53d7882e2f871))
+
+
+## v1.8.0-rc.13 (2026-12-07)
+
+### Bug Fixes
+
+- Stop discovery after the first round without additions
+  ([`2855671`](https://github.com/brsynth/BioBot/commit/2855671e30415618757b6c57342985b359382d9d))
+
+
+## v1.8.0-rc.12 (2026-12-05)
+
+### Features
+
+- Restrict automatic discovery to selected liquid handling platforms
+  ([`c1b7cbe`](https://github.com/brsynth/BioBot/commit/c1b7cbe94649ef22433a1db536332276b4d3b05f))
+
+
+## v1.8.0-rc.11 (2026-12-05)
+
+### Bug Fixes
+
+- Show discovery progress only in admin Devices tab
+  ([`ff819a1`](https://github.com/brsynth/BioBot/commit/ff819a1f740778d95b1882f3b60608de18db18d5))
+
+
+## v1.8.0-rc.10 (2026-12-05)
+
+### Bug Fixes
+
+- Treat unavailable documentation as an expected outcome
+  ([`53347c6`](https://github.com/brsynth/BioBot/commit/53347c6451dfdfc12fb071eccf15db7280839fcb))
+
+
+## v1.8.0-rc.9 (2026-12-05)
+
+### Bug Fixes
+
+- Make survey task expandable by page
+  ([`47faa3c`](https://github.com/brsynth/BioBot/commit/47faa3c5dee894fd1585060957737355b3e618f3))
+
+
+## v1.8.0-rc.8 (2026-12-05)
+
+### Bug Fixes
+
+- Show integration requests contextually and anchor help panel
+  ([`3fec66a`](https://github.com/brsynth/BioBot/commit/3fec66a50ecbd73d3cc7e234eb6d39e986630b99))
+
+### Features
+
+- Add device integration reviews and resilient discovery
+  ([`60b6da3`](https://github.com/brsynth/BioBot/commit/60b6da36d125db7563b36c30ac6b46411cdd070b))
+
+
+## v1.8.0-rc.7 (2026-12-05)
+
+### Bug Fixes
+
+- Preserve prepared devices during scope verification
+  ([`8f34685`](https://github.com/brsynth/BioBot/commit/8f3468596da2d69168afe5c1ee34a51fd2b3c4d8))
+
+
+## v1.8.0-rc.6 (2026-12-05)
+
+### Bug Fixes
+
+- Restrict device scope and sanitize catalog database
+  ([`70d855f`](https://github.com/brsynth/BioBot/commit/70d855f887bf8030fa129c86e2052541a0c0140a))
+
+### Features
+
+- Scope survey tasks to shortlisted devices and compare manual coding time
+  ([`6f53e7d`](https://github.com/brsynth/BioBot/commit/6f53e7d40dc4d4080a766c9a0f03ffcabbc69f4d))
+
+
+## v1.8.0-rc.5 (2026-12-04)
+
+### Bug Fixes
+
+- Persist device discovery and update history across restarts
+  ([`6789240`](https://github.com/brsynth/BioBot/commit/6789240a051d666310f1443484dabbab7f194d5e))
+
+- Reuse cached documentation during protocol chats
+  ([`7bd8a89`](https://github.com/brsynth/BioBot/commit/7bd8a893a11ed2662d4bb357fe1fdb8d939ba704))
+
+
+## v1.8.0-rc.4 (2026-12-04)
+
+### Bug Fixes
+
+- Clarify missing protocol setup and resolve labware positions
+  ([`95642ea`](https://github.com/brsynth/BioBot/commit/95642ea5452698f36ce5bbdf5233e9562a73805e))
+
+
+## v1.8.0-rc.3 (2026-12-04)
+
+### Bug Fixes
+
+- Defer busy catalog updates and default documentation to Luna
+  ([`32bd20a`](https://github.com/brsynth/BioBot/commit/32bd20ac6e21fb4d2ff231eaa34839eebb9be659))
+
+
+## v1.8.0-rc.2 (2026-12-04)
+
+### Features
+
+- Schedule daily discovery and monthly device profile updates
+  ([`b6f64b8`](https://github.com/brsynth/BioBot/commit/b6f64b8ea3e28f5d1792daa9bcd9adece0ce337b))
+
+
+## v1.8.0-rc.1 (2026-12-03)
+
+### Bug Fixes
+
+- **feedback**: Clarify uploaded scripts and protect workspace actions
+  ([`389689f`](https://github.com/brsynth/BioBot/commit/389689fe6ce8bcba9cd449edb8d936220f841528))
+
+### Continuous Integration
+
+- Versions rc sur main, versions stables sur stable
+  ([`1d1316e`](https://github.com/brsynth/BioBot/commit/1d1316e6f5edf08c87297dbab8009edbbf14e642))
+
+- **export**: Install IPython, an undeclared labop dependency
+  ([`b53ab9c`](https://github.com/brsynth/BioBot/commit/b53ab9c1f125db8d238f96751787a31e9703368e))
+
+- **export**: Run exported LabOP and PyLabRobot scripts in the real libraries
+  ([`87696c6`](https://github.com/brsynth/BioBot/commit/87696c61765b9a2bfb4fce6a916e9dfc05a5eb71))
+
+### Features
+
+- **export**: Export protocols to LabOP, Autoprotocol, PyLabRobot and Markdown
+  ([`b75ee6c`](https://github.com/brsynth/BioBot/commit/b75ee6c427033ef5a75a4b6ac2710b9d3633f8ad))
+
+- **survey**: Accept an uploaded device script as the attempt's result
+  ([`8345c4b`](https://github.com/brsynth/BioBot/commit/8345c4bccdab6591262829b3c2c7071eaf1a989a))
+
+- **ui**: Confirm destructive actions, explain controls and keep unsent prompts
+  ([`ae866d3`](https://github.com/brsynth/BioBot/commit/ae866d373874902ec2e72ba3e90052403653ad4c))
+
+
+## v1.7.0 (2026-12-03)
+
+### Features
+
+- **header**: Keep account buttons always visible
+  ([`47bc4c5`](https://github.com/brsynth/BioBot/commit/47bc4c5fe93f81010053baa073016d51b272adb8))
+
+
 ## v1.6.0 (2026-12-02)
 
 ### Bug Fixes

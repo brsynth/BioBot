@@ -13,6 +13,7 @@ from unittest.mock import Mock, patch
 import uuid
 
 PROFILE = {'identity':{'manufacturer':'Maker','model':'Model7','variant':''}, 'aliases':[], 'programmable': True, 'name': 'Maker Model7', 'device_id': 'maker_model7',
+           'is_liquid_handling_robot': True, 'robot_evidence': [{'url':'https://manufacturer.example/manual','claim':'Programmable transfers between source and destination wells with user-selected volumes'}],
            'output_type': 'Command file', 'output_format': 'commands', 'file_extension': '.cmd',
            'programming_interface': 'Documented method import', 'features': ['measurement'],
            'constraints': [{'description': 'Increment of 2.5 nL', 'unit': 'nL', 'multiple_of': 2.5}],
@@ -72,6 +73,11 @@ class CatalogAdminTests(unittest.TestCase):
                 (1,'admin@example.test','Admin','approved'), (2,'user@example.test','User',NULL),
                 (3,'owner@example.test','Owner','approved')""")
         conn.close()
+        # Most integration tests use a synthetic device; matching the real shortlist is tested separately.
+        self.automatic_policy = device_catalog.automatic_shortlisted
+        self.catalog_auto = patch.object(device_catalog,'automatic_shortlisted',return_value=True).start()
+        self.admin_auto = patch.object(admin_console,'automatic_shortlisted',return_value=True).start()
+        self.cleanup_policy = patch.object(admin_console,'incomplete_outside_shortlist',return_value=False).start()
         self.discover_profile = device_catalog.discover_profile
         self.profile = patch.object(device_catalog, 'discover_profile', return_value=copy.deepcopy(PROFILE)).start()
         self.mirror = patch.object(device_catalog, '_save_profile').start()
@@ -131,6 +137,23 @@ class CatalogAdminTests(unittest.TestCase):
             cursor.execute('UPDATE device_catalog_build SET reset_requested=TRUE WHERE id=1')
         self.assertIn(b'id="maintenance-page"',self.client.get('/').data)
 
+    def test_ready_catalog_opens_without_a_discovery_completion_marker(self):
+        self.ready()
+        with self.connection() as conn, conn.cursor() as cursor:
+            cursor.execute("DELETE FROM app_settings WHERE key LIKE 'daily_task:liquid-handler-%'")
+        for status in ('pending','discovering','building','failed'):
+            with self.connection() as conn, conn.cursor() as cursor:
+                cursor.execute('UPDATE device_catalog_build SET status=%s,discovery_done=FALSE WHERE id=1',(status,))
+            state=self.client.get('/devices/catalog').get_json()
+            self.assertTrue(state['available'],state)
+            self.assertEqual(state['counts']['ready'],1)
+            self.assertEqual(state['history'],{})
+            self.assertNotIn(b'id="maintenance-page"',self.client.get('/').data)
+        with self.connection() as conn, conn.cursor() as cursor:
+            cursor.execute('UPDATE device_catalog_build SET reset_requested=TRUE WHERE id=1')
+        self.assertFalse(self.client.get('/devices/catalog').json['available'])
+        self.assertIn(b'id="maintenance-page"',self.client.get('/').data)
+
     def test_cli_grants_admin_by_email_without_changing_other_account_data(self):
         import admin
         with patch.object(admin,'get_db_connection',side_effect=self.connection):
@@ -158,6 +181,7 @@ class CatalogAdminTests(unittest.TestCase):
 
     def test_device_waits_for_documentation_before_ready_and_fetch_failure_is_not_ready(self):
         from concurrent.futures import Future
+        from documentation_text import DocumentationUnavailable
         pending=Future()
         key=self.queue()
         self.docs_preload.side_effect=None
@@ -171,12 +195,46 @@ class CatalogAdminTests(unittest.TestCase):
             try:
                 self.assertTrue(self.docs_preload.called)
                 self.assertEqual(self.catalog.job_status(key)['status'],'building')
-                pending.set_exception(ValueError('No usable device documentation was downloaded. Please retry.'))
+                pending.set_exception(DocumentationUnavailable('No usable device documentation is available yet.'))
             finally:
                 if not pending.done(): pending.set_result(True)
             work.result(timeout=3)
-        self.assertEqual(self.catalog.job_status(key)['status'],'failed')
+        self.assertEqual(self.catalog.job_status(key)['status'],'documentation_unavailable')
         self.assertIn('No usable device documentation',self.catalog.job_status(key)['error'])
+
+    def test_missing_manual_is_an_expected_state_and_explicit_retry_can_make_it_ready(self):
+        from concurrent.futures import Future
+        from documentation_text import DocumentationUnavailable
+        failed=Future();failed.set_exception(DocumentationUnavailable('No usable device documentation is available yet.'))
+        self.docs_prepared.return_value=set()
+        self.docs_preload.side_effect=None;self.docs_preload.return_value=failed
+        key=self.queue()
+        with self.assertLogs(self.catalog._log,level='INFO') as logs:
+            self.catalog._integrate(key,'test-key')
+        self.assertFalse(any(record.exc_info or record.levelno>=40 for record in logs.records))
+        status=self.client.get('/devices/discovery/'+key).json
+        self.assertEqual(status['status'],'documentation_unavailable')
+        self.assertIn('documentation is unavailable',status['message'])
+        self.assertNotIn('integration_request_allowed',status)
+        self.assertEqual(self.client.get('/devices/equipment').json,[])
+        self.assertEqual(self.catalog.catalog_status()['counts']['documentation_unavailable'],1)
+        complete=Future();complete.set_result(True)
+        def recover(name,*args,**kwargs):
+            self.docs_prepared.return_value.add(name)
+            return complete
+        self.docs_preload.side_effect=recover
+        with patch.object(self.catalog,'resume_device'):
+            self.assertEqual(self.catalog.request_device(PROFILE['name'],'test-key')['status'],'queued')
+        self.catalog._integrate(key,'test-key')
+        self.assertEqual(self.catalog.job_status(key)['status'],'ready')
+        self.assertEqual(self.profile.call_count,1)
+
+    def test_legacy_missing_documentation_error_is_reclassified_on_startup(self):
+        key=self.queue()
+        with self.connection() as conn, conn.cursor() as cursor:
+            cursor.execute("UPDATE device_catalog_jobs SET status='failed',error='No usable device documentation was downloaded. Please retry.' WHERE lookup_key=%s",(key,))
+            self.catalog.init_catalog_tables(cursor)
+        self.assertEqual(self.catalog.find_device(key)['status'],'documentation_unavailable')
 
     def test_legacy_catalog_entry_without_index_is_identified_but_not_ready(self):
         key=self.ready()
@@ -224,9 +282,9 @@ class CatalogAdminTests(unittest.TestCase):
             cursor.execute("INSERT INTO device_catalog_jobs(lookup_key,requested_name,status,profile) VALUES('rejected','Rejected candidate','failed',%s)",
                            (json.dumps({'categories':['Liquid handling']}),))
         with patch.dict(os.environ,{'BIOBOT_CATALOG_INITIAL_LIMIT':'1'}),patch.object(self.catalog,'OpenAI'), \
-             patch.object(self.catalog,'_answer',return_value={'devices':[{'name':PROFILE['name'],'source':'https://manufacturer.example/manual'}]}) as search:
+             patch.object(self.catalog,'_answer',side_effect=[{'devices':[{'name':PROFILE['name'],'source':'https://manufacturer.example/manual'}]},{'devices':[]}]) as search:
             self.catalog._bootstrap('test-key')
-        search.assert_called_once()
+        self.assertEqual(search.call_count,2)
         self.assertEqual(self.catalog.catalog_status()['counts']['ready'],1)
         self.assertEqual(self.catalog.job_status('rejected')['status'],'failed')
 
@@ -298,6 +356,7 @@ class CatalogAdminTests(unittest.TestCase):
         self.assertEqual(self.profile.call_count, 1)
 
     def test_automatic_non_liquid_candidate_is_excluded_before_workspace_preparation(self):
+        self.profile.return_value['is_liquid_handling_robot'] = False
         conn=self.connection()
         with conn,conn.cursor() as cursor:
             cursor.execute("INSERT INTO device_catalog_jobs(lookup_key,requested_name) VALUES('legacycandidate','Maker Model7')")
@@ -306,24 +365,19 @@ class CatalogAdminTests(unittest.TestCase):
             self.catalog._integrate('legacycandidate','test-key',automatic=True)
         row=self.catalog.find_device('legacycandidate')
         self.assertEqual(row['status'],'excluded')
-        self.assertTrue(any('outside liquid handling' in line for line in captured.output))
+        self.assertTrue(any('outside programmable liquid handling robot scope' in line for line in captured.output))
         self.geometry.assert_not_called();self.mirror.assert_not_called()
         self.assertEqual(self.admin.devices(),[])
         self.assertEqual(self.client.get('/devices/equipment').json,[])
-        # Explicitly selecting the same instrument promotes it out of the excluded automatic queue.
-        with patch.object(self.catalog,'resume_device'):
-            selected=self.catalog.request_device('legacycandidate','test-key')
-        self.assertEqual(selected['status'],'queued')
-        self.assertTrue(self.catalog.find_device('legacycandidate')['on_demand'])
-        self.catalog._integrate('legacycandidate','test-key',automatic=True)
-        self.assertEqual(self.catalog.job_status('legacycandidate')['status'],'ready')
-        self.geometry.assert_called_once()
+        # A cached/user request cannot promote an out-of-scope instrument.
+        with self.assertRaisesRegex(ValueError, 'Only programmable liquid handling robots'):
+            self.catalog.request_device('legacycandidate','test-key')
 
     def test_old_automatic_inventory_is_retired_but_requested_devices_remain(self):
         self.ready()
         with self.connection() as conn, conn.cursor() as cursor:
             cursor.execute("INSERT INTO device_catalog_jobs(lookup_key,requested_name,status,profile) VALUES(%s,%s,'ready',%s)",
-                           ('oldreader','Old reader',json.dumps(PROFILE)))
+                           ('oldreader','Old reader',json.dumps({**PROFILE,'is_liquid_handling_robot':False})))
             liquid = {**PROFILE, 'categories':['Liquid handling']}
             cursor.execute("INSERT INTO device_catalog_jobs(lookup_key,requested_name,status,profile) VALUES(%s,%s,'ready',%s)",
                            ('oldliquidhandler','Old liquid handler',json.dumps(liquid)))
@@ -339,6 +393,94 @@ class CatalogAdminTests(unittest.TestCase):
         self.assertNotIn('Unverified candidate',names)
         self.assertIn('Maker Model7',names)
 
+    def real_automatic_scope(self):
+        from contextlib import ExitStack
+        from automatic_discovery import incomplete_outside_shortlist
+        stack=ExitStack()
+        stack.enter_context(patch.object(self.catalog,'automatic_shortlisted',self.automatic_policy))
+        stack.enter_context(patch.object(self.admin,'automatic_shortlisted',self.automatic_policy))
+        stack.enter_context(patch.object(self.admin,'incomplete_outside_shortlist',incomplete_outside_shortlist))
+        return stack
+
+    def test_automatic_search_ignores_outside_candidates_and_has_no_inventory_quota(self):
+        profile={**copy.deepcopy(PROFILE),'name':'Opentrons OT-2','device_id':'opentrons_ot2',
+                 'identity':{'manufacturer':'Opentrons','model':'OT-2','variant':''}}
+        self.profile.return_value=profile
+        answers=[{'devices':[{'name':'Agilent AssayMAP Bravo G5571AA','source':'https://manufacturer.example/other'},
+                             {'name':'Opentrons OT-2','source':'https://manufacturer.example/manual'}]}, {'devices':[]}]
+        with self.connection() as conn,conn.cursor() as cursor:
+            cursor.execute('UPDATE device_catalog_build SET target_count=1 WHERE id=1')
+        with self.real_automatic_scope(),patch.object(self.catalog,'OpenAI'),patch.object(self.catalog,'_answer',side_effect=answers) as search:
+            self.catalog._bootstrap('test-key')
+        self.assertIsNone(self.catalog.find_device('Agilent AssayMAP Bravo G5571AA'))
+        self.assertEqual(self.catalog.find_device('Opentrons OT-2')['status'],'ready')
+        self.assertEqual(search.call_count,2)
+        self.assertIn('ASSIST PLUS',search.call_args.args[1])
+        self.profile.assert_called_once()
+
+    def test_outside_shortlist_is_prepared_only_on_explicit_user_request(self):
+        name='Bio Molecular Systems Myra'
+        key=self.catalog.lookup_key(name)
+        self.profile.return_value={**copy.deepcopy(PROFILE),'name':name,'device_id':'bms_myra',
+                                   'identity':{'manufacturer':'Bio Molecular Systems','model':'Myra','variant':''}}
+        with self.connection() as conn,conn.cursor() as cursor:
+            cursor.execute("INSERT INTO device_catalog_jobs(lookup_key,requested_name) VALUES(%s,%s)",(key,name))
+        with self.real_automatic_scope():
+            self.catalog._integrate(key,'test-key',automatic=True)
+            self.profile.assert_not_called();self.geometry.assert_not_called()
+            with patch.object(self.catalog,'resume_device'):
+                self.catalog.request_device(name,'test-key')
+            self.catalog._integrate(key,'test-key',automatic=True)
+        self.assertEqual(self.catalog.find_device(name)['status'],'ready')
+        self.assertTrue(self.catalog.find_device(name)['on_demand'])
+
+    def test_startup_removes_only_incomplete_automatic_entries_outside_shortlist(self):
+        profile={**copy.deepcopy(PROFILE),'name':'Other Robotics Model1','device_id':'outsiderobot',
+                 'identity':{'manufacturer':'Other Robotics','model':'Model1','variant':''}}
+        shared=str(uuid.uuid4())
+        with self.connection() as conn,conn.cursor() as cursor:
+            for key,name,status,demand,device in [('outside','Other Robotics Model1','documentation_unavailable',False,'outsiderobot'),
+                                                    ('keptready','Other Robotics Model2','ready',False,'readyrobot'),
+                                                    ('userrequest','Other Robotics Model3','queued',True,'requestedrobot')]:
+                item={**profile,'name':name,'device_id':device,'identity':{**profile['identity'],'model':name.rsplit(' ',1)[-1]}}
+                cursor.execute("""INSERT INTO device_catalog_jobs(lookup_key,requested_name,device_name,device_id,status,on_demand,profile)
+                    VALUES(%s,%s,%s,%s,%s,%s,%s)""",(key,name,name,device,status,demand,json.dumps(item)))
+            cursor.execute("INSERT INTO device_catalog_jobs(lookup_key,requested_name) VALUES('shortlisted','Opentrons Flex')")
+            cursor.execute("INSERT INTO device_catalog_jobs(lookup_key,requested_name,canonical_key) VALUES('outsidealias','Other Robotics Model1 Alias','outside')")
+            cursor.execute("INSERT INTO device_catalog_aliases(alias_key,lookup_key) VALUES('aliasofremoved','outside')")
+            for identifier,device,name in [(shared,'outsiderobot','Other Robotics Model1'),(str(uuid.uuid4()),'readyrobot','Other Robotics Model2')]:
+                cursor.execute("INSERT INTO deck_templates(id,device_id,device_name,name,is_default,layout) VALUES(%s,%s,%s,'Saved default',TRUE,%s)",(identifier,device,name,json.dumps(LAYOUT)))
+            cursor.execute("INSERT INTO deck_protocols(user_id,code_hash,device_id,template_id,binding) VALUES(1,'olduserwork','outsiderobot',%s,'{}')",(shared,))
+        self.docs_prepared.return_value.add('Other Robotics Model2')
+        with self.real_automatic_scope(),self.connection() as conn,conn.cursor() as cursor:
+            self.catalog.init_catalog_tables(cursor)
+            self.catalog.init_catalog_tables(cursor)
+        self.assertIsNone(self.catalog.find_device('outside'))
+        self.assertIsNone(self.catalog.find_device('outsidealias'))
+        self.assertIsNone(self.catalog.find_device('aliasofremoved'))
+        self.assertEqual(self.catalog.find_device('keptready')['status'],'ready')
+        self.assertIsNotNone(self.catalog.find_device('userrequest'))
+        self.assertIsNotNone(self.catalog.find_device('shortlisted'))
+        with self.connection() as conn,conn.cursor() as cursor:
+            cursor.execute("SELECT t.owner_id,t.is_default FROM deck_protocols p JOIN deck_templates t ON p.template_id=t.id WHERE code_hash='olduserwork'")
+            self.assertEqual(cursor.fetchone(),(1,False))
+            cursor.execute('SELECT count(*) FROM deck_templates WHERE id=%s',(shared,))
+            self.assertEqual(cursor.fetchone()[0],0)
+
+    def test_sanitize_removes_incomplete_outside_robot_but_preserves_user_queue(self):
+        profile={**copy.deepcopy(PROFILE),'name':'Bio Molecular Systems Myra','device_id':'bmsmyra',
+                 'identity':{'manufacturer':'Bio Molecular Systems','model':'Myra','variant':''}}
+        with self.connection() as conn,conn.cursor() as cursor:
+            cursor.execute("""INSERT INTO device_catalog_jobs(lookup_key,requested_name,status,profile)
+                VALUES('outside','Bio Molecular Systems Myra','documentation_unavailable',%s)""",(json.dumps(profile),))
+            cursor.execute("INSERT INTO device_catalog_jobs(lookup_key,requested_name,on_demand) VALUES('requested','User supplied robot',TRUE)")
+            cursor.execute("INSERT INTO device_catalog_jobs(lookup_key,requested_name,status) VALUES('legacyready','Older ready robot','ready')")
+        with self.real_automatic_scope():
+            self.assertEqual(self.admin.sanitize_device_database(1),1)
+        self.assertIsNone(self.catalog.find_device('outside'))
+        self.assertIsNotNone(self.catalog.find_device('requested'))
+        self.assertEqual(self.catalog.find_device('legacyready')['status'],'ready')
+
     def test_new_automatic_liquid_handler_is_integrated(self):
         self.profile.return_value['features']=['Liquid handling']
         conn=self.connection()
@@ -353,33 +495,440 @@ class CatalogAdminTests(unittest.TestCase):
         with patch.object(self.catalog,'OpenAI'),patch.object(self.catalog,'_answer',return_value={'devices':[]}) as search:
             self.catalog._bootstrap('test-key')
         instructions=search.call_args.args[1]
-        self.assertIn('only programmable liquid handlers',instructions)
+        self.assertIn('only programmable liquid handling robots',instructions)
         self.assertIn('native function',instructions)
         self.assertEqual(self.catalog.catalog_status()['status'],'complete')
 
-    def test_on_demand_non_liquid_device_is_verified_registered_and_documented(self):
-        with patch.object(self.server,'_deck_request_context',return_value=('test-key',None)), \
-             patch.object(self.server,'dispatch_device',return_value={'name':PROFILE['name'],'device_id':PROFILE['device_id']}), \
-             patch.object(self.catalog,'resume_device'),patch('documentation_index.preload_documentation') as docs:
-            pending=self.client.post('/devices/validate',json={'device':PROFILE['name']})
-            self.assertEqual(pending.status_code,202)
-            self.catalog._integrate(pending.json['catalog_job'],'test-key')
-            ready=self.client.post('/devices/validate',json={'device':PROFILE['name']})
-        self.assertEqual(ready.status_code,200)
-        self.assertEqual(ready.json['status'],'ready')
+    def test_on_demand_non_liquid_device_is_excluded_before_workspace_preparation(self):
+        self.profile.return_value['is_liquid_handling_robot'] = False
+        key = self.queue()
+        self.catalog._integrate(key, 'test-key')
+        self.assertEqual(self.catalog.find_device(key)['status'], 'excluded')
+        self.geometry.assert_not_called()
+        self.mirror.assert_not_called()
+        self.assertEqual(self.admin.devices(), [])
+
+    def integration_request(self, user=2, name='Maker Model7'):
+        self.login(user)
+        response=self.client.post('/devices/integration-requests',json={
+            'device_name':name,'reason':'The official manual documents programmable source and destination well transfers.',
+            'reference_url':'https://manufacturer.example/manual'},headers=self.headers)
+        self.assertIn(response.status_code,(200,201),response.get_json())
+        return response.get_json()['request']['id']
+
+    def test_integration_request_is_private_deduplicated_and_does_not_prepare_device(self):
+        identifier=self.integration_request()
+        duplicate=self.integration_request()
+        self.assertEqual(identifier,duplicate)
+        self.assertEqual(self.client.get('/devices/integration-requests').json[0]['status'],'pending')
+        self.assertIsNone(self.catalog.find_device(PROFILE['name']))
+        self.profile.assert_not_called();self.geometry.assert_not_called()
+        self.assertEqual(self.client.get('/admin/devices/integration-requests').status_code,403)
+        self.login(3)
+        self.assertEqual(self.client.get('/devices/integration-requests').json,[])
+        self.login(1)
+        row=self.client.get('/admin/devices/integration-requests').json[0]
+        self.assertEqual(row['user_id'],2)
+        self.assertEqual(row['email'],'user@example.test')
+
+    def test_integration_request_validates_fields_and_requires_csrf(self):
+        self.login(2)
+        url='/devices/integration-requests'
+        self.assertEqual(self.client.post(url,json={}).status_code,403)
+        for data in ({}, {'device_name':'Maker 7','reason':'short'},
+                     {'device_name':'Maker 7','reason':'Detailed explanation','reference_url':'javascript:alert(1)'},
+                     {'device_name':'Maker 7','reason':'Detailed explanation','reference_url':'https://user:secret@example.com'},
+                     {'device_name':'Maker 7','reason':'Detailed explanation','reference_url':'https://[broken'},
+                     {'device_name':'x'*201,'reason':'Detailed explanation'}):
+            response=self.client.post(url,json=data,headers=self.headers)
+            self.assertEqual(response.status_code,400,response.json)
+        self.login(None)
+        self.assertEqual(self.client.get(url).status_code,403)
+
+    def test_scope_rejections_offer_integration_but_provider_errors_do_not(self):
+        from equipment_categories import DeviceScopeRejected
+        with patch.object(self.server,'_deck_request_context',return_value=('test-only',[])), \
+             patch.object(self.server,'dispatch_device',side_effect=DeviceScopeRejected('Maker Model7')):
+            response=self.client.post('/devices/validate',json={'device':'Maker Model7'})
+        self.assertEqual(response.status_code,400)
+        self.assertTrue(response.json['integration_request_allowed'])
+        self.assertEqual(response.json['integration_device'],'Maker Model7')
+        with patch.object(self.server,'_deck_request_context',return_value=('test-only',[])), \
+             patch.object(self.server,'dispatch_device',side_effect=ValueError('Provider returned malformed data')):
+            response=self.client.post('/devices/validate',json={'device':'Maker Model7'})
+        self.assertNotIn('integration_request_allowed',response.json)
+        key=self.queue()
+        self.profile.return_value['is_liquid_handling_robot']=False
+        self.catalog._integrate(key,'test-key')
+        progress=self.client.get('/devices/discovery/'+key)
+        self.assertTrue(progress.json['integration_request_allowed'])
+        with patch.object(self.server,'_deck_request_context',return_value=('test-only',[])):
+            response=self.client.post('/devices/validate',json={'device':'Maker Model7'})
+        self.assertTrue(response.json['integration_request_allowed'])
+
+    def test_admin_rechecks_submitted_evidence_and_integrates_only_after_verification(self):
+        identifier=self.integration_request()
+        self.login(1)
+        url=f'/admin/devices/integration-requests/{identifier}'
+        self.assertEqual(self.client.post(url,json={'action':'recheck'}).status_code,403)
+        with patch.object(self.server,'_deck_request_context',return_value=('test-only',[])), \
+             patch.object(self.catalog,'resume_device') as resume:
+            response=self.client.post(url,json={'action':'recheck','note':'Check the manual transfer controls.'},headers=self.headers)
+        self.assertEqual(response.status_code,202,response.json)
+        key=resume.call_args.args[0]
+        self.assertEqual(self.client.get('/admin/devices/integration-requests').json[0]['status'],'reviewing')
+        row=self.catalog.find_device(key)
+        self.assertEqual(row['review_context']['request_id'],identifier)
+        # Persisted context is consumed by the ordinary restart-safe preparation worker.
+        self.catalog._integrate(key,'test-key')
+        context=self.profile.call_args.kwargs['review_context']
+        self.assertEqual(context['reference_url'],'https://manufacturer.example/manual')
+        self.assertIn('source and destination',context['user_explanation'])
+        self.assertEqual(self.catalog.find_device(key)['status'],'ready')
+        self.assertIsNone(self.catalog.find_device(key)['review_context'])
+        self.login(2)
+        result=self.client.get('/devices/integration-requests').json[0]
+        self.assertEqual(result['status'],'integrated')
+        self.assertEqual(result['review_note'],'Check the manual transfer controls.')
+
+    def test_rejected_device_review_survives_startup_and_uses_new_evidence(self):
+        key=self.queue()
+        self.profile.return_value['is_liquid_handling_robot']=False
+        self.catalog._integrate(key,'test-key')
+        identifier=self.integration_request()
+        self.login(1)
+        with patch.object(self.server,'_deck_request_context',return_value=('test-only',[])), patch.object(self.catalog,'resume_device'):
+            self.client.post(f'/admin/devices/integration-requests/{identifier}',json={'action':'recheck'},headers=self.headers)
+        with self.connection() as conn, conn.cursor() as cursor:
+            self.catalog.init_catalog_tables(cursor)
+        row=self.catalog.find_device(key)
+        self.assertEqual(row['status'],'queued')
+        self.assertTrue(row['refresh_profile'])
+        self.assertEqual(row['review_context']['request_id'],identifier)
+        self.profile.return_value['is_liquid_handling_robot']=True
+        self.catalog._integrate(key,'test-key')
+        self.assertEqual(self.catalog.find_device(key)['status'],'ready')
+        self.login(2)
+        self.assertEqual(self.client.get('/devices/integration-requests').json[0]['status'],'integrated')
+
+    def test_catalog_cleanup_preserves_explicit_integration_reviews(self):
+        identifier=self.integration_request()
+        self.login(1)
+        with patch.object(self.server,'_deck_request_context',return_value=('test-only',[])),patch.object(self.catalog,'resume_device'):
+            self.client.post(f'/admin/devices/integration-requests/{identifier}',json={'action':'recheck'},headers=self.headers)
+        self.admin.sanitize_device_database(1)
+        self.login(2)
+        row=self.client.get('/devices/integration-requests').json[0]
+        self.assertEqual(row['status'],'reviewing')
+        self.assertIsNotNone(row['device_job'])
+
+    def test_admin_recheck_cannot_override_missing_robot_evidence(self):
+        identifier=self.integration_request()
+        self.login(1)
+        with patch.object(self.server,'_deck_request_context',return_value=('test-only',[])), \
+             patch.object(self.catalog,'resume_device') as resume:
+            self.client.post(f'/admin/devices/integration-requests/{identifier}',json={'action':'recheck'},headers=self.headers)
+        key=resume.call_args.args[0]
+        self.profile.return_value['is_liquid_handling_robot']=False
+        self.catalog._integrate(key,'test-key')
+        self.geometry.assert_not_called()
+        self.assertEqual(self.catalog.find_device(key)['status'],'excluded')
+        self.login(2)
+        row=self.client.get('/devices/integration-requests').json[0]
+        self.assertEqual(row['status'],'not_verified')
+        self.assertIn('Official documentation',row['review_note'])
+
+    def test_admin_declines_with_explanation_and_requests_survive_sanitization(self):
+        identifier=self.integration_request()
+        self.login(2)
+        url=f'/admin/devices/integration-requests/{identifier}'
+        self.assertEqual(self.client.post(url,json={'action':'decline','note':'No robotic transfers'},headers=self.headers).status_code,403)
+        self.login(1)
+        self.assertEqual(self.client.post(url,json={'action':'decline'},headers=self.headers).status_code,400)
+        with patch.object(self.catalog,'resume_device') as resume:
+            response=self.client.post(url,json={'action':'decline','note':'The cited document covers a manual pipette.'},headers=self.headers)
+        self.assertEqual(response.status_code,200)
+        resume.assert_not_called()
+        self.admin.sanitize_device_database(1)
+        self.login(2)
+        row=self.client.get('/devices/integration-requests').json[0]
+        self.assertEqual(row['status'],'declined')
+        self.assertEqual(row['review_note'],'The cited document covers a manual pipette.')
+
+    def test_sanitize_keeps_verified_robots_and_preserves_saved_work(self):
+        key = self.ready()
+        unsupported = {**PROFILE, 'is_liquid_handling_robot': False}
+        with self.connection() as conn, conn.cursor() as cursor:
+            cursor.execute("""INSERT INTO device_catalog_jobs
+                (lookup_key,requested_name,device_id,status,profile,on_demand)
+                VALUES('mediajet','MEDIAJET','mediajet','ready',%s,TRUE),
+                      ('unverified','Legacy unverified',NULL,'queued',NULL,FALSE)""", (json.dumps(unsupported),))
+            cursor.execute("INSERT INTO device_catalog_jobs(lookup_key,requested_name,canonical_key) VALUES('mediajetalias','Media filler','mediajet')")
+            cursor.execute("SELECT count(*) FROM deck_templates")
+            decks_before = cursor.fetchone()[0]
+            cursor.execute("SELECT count(*) FROM chat_names")
+            chats_before = cursor.fetchone()[0]
+        response = self.client.post('/admin/devices/sanitize',json={},headers=self.headers)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json['removed'], 2)
+        self.assertIsNone(self.catalog.find_device('mediajet'))
+        self.assertIsNone(self.catalog.find_device('mediajetalias'))
+        self.assertEqual(self.catalog.find_device(key)['status'], 'ready')
+        self.assertEqual(self.client.post('/admin/devices/sanitize',json={},headers=self.headers).json['removed'],0)
+        with self.connection() as conn, conn.cursor() as cursor:
+            cursor.execute("SELECT count(*) FROM deck_templates")
+            self.assertEqual(cursor.fetchone()[0], decks_before)
+            cursor.execute("SELECT count(*) FROM chat_names")
+            self.assertEqual(cursor.fetchone()[0], chats_before)
+            cursor.execute("SELECT count(*) FROM admin_audit WHERE action='sanitize_device_database'")
+            self.assertEqual(cursor.fetchone()[0], 2)
+
+    def test_sanitize_deletes_related_db_records_and_snapshots_used_defaults(self):
+        import handlers
+        key = self.ready()
+        shared, private = str(uuid.uuid4()), str(uuid.uuid4())
+        rejected = {**PROFILE, 'name':'MEDIAJET', 'device_id':'mediajet', 'is_liquid_handling_robot':False}
+        handlers._save_handlers({PROFILE['device_id']:PROFILE, 'mediajet':rejected,
+                                 'mediajet_old':{'canonical_device_id':'mediajet'}})
+        with self.connection() as conn, conn.cursor() as cursor:
+            cursor.execute("""INSERT INTO device_catalog_jobs(lookup_key,requested_name,device_id,status,profile)
+                VALUES('mediajet','MEDIAJET','mediajet','excluded',%s)""",(json.dumps(rejected),))
+            cursor.execute("""INSERT INTO device_catalog_jobs(lookup_key,requested_name,device_id,canonical_key)
+                VALUES('mediajetold','MEDIAJET old','mediajet_old','mediajet')""")
+            cursor.execute("INSERT INTO device_catalog_aliases(alias_key,lookup_key) VALUES('filler','mediajet')")
+            cursor.execute("INSERT INTO device_identity_merges(source_key,target_key,previous_record) VALUES('mediajetold','mediajet','{}')")
+            cursor.execute("""INSERT INTO deck_templates(id,device_id,device_name,name,is_default,layout)
+                VALUES(%s,'mediajet','MEDIAJET','Shared media filler',TRUE,%s)""",(shared,json.dumps(LAYOUT)))
+            cursor.execute("""INSERT INTO deck_templates(id,device_id,device_name,name,owner_id,published,parent_id,layout)
+                VALUES(%s,'mediajet','MEDIAJET','Personal media filler',1,TRUE,%s,%s)""",(private,shared,json.dumps(LAYOUT)))
+            cursor.execute("INSERT INTO deck_protocols(user_id,code_hash,device_id,template_id,binding) VALUES(1,'savedhash','mediajet',%s,'{}')",(shared,))
+            cursor.execute("INSERT INTO chat_names(chat_id,user_id,name,device_job) VALUES('oldwork',1,'Saved work','mediajet')")
+            cursor.execute("""INSERT INTO deck_catalogs(platform_key,position_type,catalog)
+                VALUES('mediajet','labware','{}'),('mediajet:position:abcd','labware','{}'),('makermodel7','labware','{}')""")
+        self.assertEqual(self.admin.sanitize_device_database(1),1)
+        self.assertEqual(set(handlers.load_handlers_config()),{PROFILE['device_id']})
+        self.assertEqual(self.catalog.find_device(key)['status'],'ready')
+        for name in ('mediajet','mediajetold','filler'):
+            self.assertIsNone(self.catalog.find_device(name))
+        with self.connection() as conn,conn.cursor() as cursor:
+            cursor.execute("SELECT count(*) FROM device_identity_merges")
+            self.assertEqual(cursor.fetchone()[0],0)
+            cursor.execute("SELECT count(*) FROM deck_templates WHERE id=%s",(shared,))
+            self.assertEqual(cursor.fetchone()[0],0)
+            cursor.execute("SELECT t.owner_id,t.is_default,t.layout FROM deck_protocols p JOIN deck_templates t ON t.id=p.template_id WHERE code_hash='savedhash'")
+            owner,default,layout=cursor.fetchone()
+            self.assertEqual((owner,default,layout),(1,False,LAYOUT))
+            cursor.execute("SELECT published,parent_id FROM deck_templates WHERE id=%s",(private,))
+            self.assertEqual(cursor.fetchone(),(False,None))
+            cursor.execute("SELECT device_job FROM chat_names WHERE chat_id='oldwork'")
+            self.assertIsNone(cursor.fetchone()[0])
+            cursor.execute("SELECT platform_key FROM deck_catalogs")
+            self.assertEqual(cursor.fetchall(),[('makermodel7',)])
+        self.assertEqual(self.admin.sanitize_device_database(1),0)
+
+    def check_integration_protected_cleanup(self, startup=False):
+        import handlers
+        statuses=['pending','reviewing','approved','integrated','not_verified','failed','declined']
+        keys=[]
+        profiles={}
+        with self.connection() as conn,conn.cursor() as cursor:
+            for index,status in enumerate(statuses):
+                key='allowed'+str(index);keys.append(key)
+                name='Integration Test '+key
+                profile={**copy.deepcopy(PROFILE),'name':name,'device_id':key,'is_liquid_handling_robot':False,
+                         'identity':{'manufacturer':'Integration Test','model':key,'variant':''}}
+                profiles[key]=profile
+                cursor.execute("""INSERT INTO device_catalog_jobs(lookup_key,requested_name,device_name,device_id,status,profile)
+                    VALUES(%s,%s,%s,%s,'excluded',%s)""",(key,name,name,key,json.dumps(profile)))
+                cursor.execute("""INSERT INTO device_integration_requests(user_id,device_key,device_name,reason,status,device_job,reviewed_by)
+                    VALUES(2,%s,%s,'Official documentation supplied for review',%s,%s,%s)""",
+                               (key,name,status,key,None if status=='pending' else 1))
+            cursor.execute("""INSERT INTO device_catalog_jobs(lookup_key,requested_name,device_name,device_id,canonical_key)
+                VALUES('allowedalias','Permitted legacy alias','Permitted legacy alias','allowed_old','allowed0')""")
+            cursor.execute("INSERT INTO device_catalog_aliases(alias_key,lookup_key) VALUES('permittedlegacyalias','allowed0')")
+            # This appeal was submitted under an alias before canonical linking was known.
+            cursor.execute("UPDATE device_integration_requests SET device_job=NULL,device_key='permittedlegacyalias',device_name='Permitted legacy alias' WHERE device_key='allowed0'")
+            for identifier,name in [('allowed0','Integration Test allowed0'),('allowed_old','Permitted legacy alias')]:
+                cursor.execute("INSERT INTO deck_templates(id,device_id,device_name,name,is_default,layout) VALUES(%s,%s,%s,'Protected shared deck',TRUE,%s)",
+                               (str(uuid.uuid4()),identifier,name,json.dumps(LAYOUT)))
+            cursor.execute("INSERT INTO deck_catalogs(platform_key,position_type,catalog) VALUES('integrationtestallowed0','labware','{}')")
+        profiles['allowed_old']={'name':'Permitted legacy alias','canonical_device_id':'allowed0'}
+        handlers._save_handlers(profiles)
+        with self.real_automatic_scope(),self.assertLogs(self.catalog._log,level='INFO') as captured:
+            if startup:
+                with self.connection() as conn,conn.cursor() as cursor:
+                    self.catalog.init_catalog_tables(cursor)
+            else:
+                self.assertEqual(self.admin.sanitize_device_database(1),1)
+        for key in keys[:-1]:
+            self.assertIsNotNone(self.catalog.find_device(key),key)
+        self.assertIsNone(self.catalog.find_device(keys[-1]))
+        self.assertIsNotNone(self.catalog.find_device('allowedalias'))
+        self.assertIsNotNone(self.catalog.find_device('Permitted legacy alias'))
+        self.assertIn('allowed0',handlers.load_handlers_config())
+        self.assertIn('allowed_old',handlers.load_handlers_config())
+        with self.connection() as conn,conn.cursor() as cursor:
+            cursor.execute("SELECT count(*) FROM deck_templates WHERE device_id IN ('allowed0','allowed_old')")
+            self.assertEqual(cursor.fetchone()[0],2)
+            cursor.execute("SELECT count(*) FROM deck_catalogs WHERE platform_key='integrationtestallowed0'")
+            self.assertEqual(cursor.fetchone()[0],1)
+        messages='\n'.join(captured.output)
+        self.assertIn('Sanitize started',messages)
+        self.assertIn('Sanitize preserving permitted integration',messages)
+        self.assertIn('Sanitize startup cleanup staged' if startup else 'Sanitize complete: removed 1',messages)
+        if not startup:
+            self.assertIn('Sanitize removed device: Integration Test allowed6',messages)
+
+    def test_sanitize_preserves_permitted_integrations_and_pending_appeals_with_assets(self):
+        self.check_integration_protected_cleanup()
+
+    def test_startup_preserves_permitted_integrations_and_pending_appeals_with_assets(self):
+        self.check_integration_protected_cleanup(startup=True)
+
+    def test_sanitize_logs_zero_removals_and_busy_deferral(self):
+        self.ready()
+        with self.assertLogs(self.catalog._log,level='INFO') as captured:
+            self.assertEqual(self.admin.sanitize_device_database(1),0)
+        self.assertTrue(any('Sanitize complete: removed 0' in line for line in captured.output))
+        conn=self.connection()
+        try:
+            with conn.cursor() as cursor:
+                cursor.execute("SELECT pg_advisory_lock(hashtextextended('catalog-bootstrap',0))")
+            with self.assertLogs(self.catalog._log,level='INFO') as captured:
+                with self.assertRaises(self.admin.Busy):
+                    self.admin.sanitize_device_database(1)
+            self.assertTrue(any('Sanitize deferred' in line for line in captured.output))
+            self.assertFalse(any('Sanitize complete' in line for line in captured.output))
+        finally:
+            conn.close()
+
+    def test_sanitize_rolls_back_db_when_profile_cleanup_fails(self):
+        rejected={**PROFILE, 'is_liquid_handling_robot':False}
+        with self.connection() as conn,conn.cursor() as cursor:
+            cursor.execute("INSERT INTO device_catalog_jobs(lookup_key,requested_name,device_id,profile) VALUES('mediajet','MEDIAJET','mediajet',%s)",(json.dumps(rejected),))
+        with patch('handlers.load_handlers_config',return_value={'mediajet':rejected}),patch('handlers._save_handlers',return_value=False),self.assertLogs(self.catalog._log,level='INFO') as captured:
+            with self.assertRaisesRegex(ValueError,'sanitization was cancelled'):
+                self.admin.sanitize_device_database(1)
+        self.assertTrue(any('Sanitize failed; cleanup cancelled' in line for line in captured.output))
+        self.assertFalse(any('Sanitize complete' in line for line in captured.output))
+        self.assertIsNotNone(self.catalog.find_device('mediajet'))
+
+    def test_sanitize_requires_admin_csrf_and_refuses_active_builds(self):
+        url = '/admin/devices/sanitize'
+        self.assertEqual(self.client.post(url,json={}).status_code,403)
+        self.login(2)
+        self.assertEqual(self.client.post(url,json={},headers=self.headers).status_code,403)
+        self.login(1)
+        conn = self.connection()
+        try:
+            with conn.cursor() as cursor:
+                cursor.execute("SELECT pg_advisory_lock(hashtextextended('catalog-bootstrap',0))")
+            self.assertEqual(self.client.post(url,json={},headers=self.headers).status_code,409)
+        finally:
+            conn.close()
+
+    def test_restart_preserves_prepared_legacy_status_and_completed_discovery(self):
+        key = self.ready()
+        before = self.catalog._read('SELECT id,layout FROM deck_templates ORDER BY id')
+        with self.connection() as conn, conn.cursor() as cursor:
+            cursor.execute("UPDATE device_catalog_jobs SET profile=profile-'is_liquid_handling_robot'-'robot_evidence' WHERE lookup_key=%s",(key,))
+            cursor.execute("UPDATE device_catalog_build SET status='complete',discovery_done=TRUE WHERE id=1")
+            self.catalog.init_catalog_tables(cursor)
+            self.catalog.init_catalog_tables(cursor)
+        row = self.catalog.find_device(key)
+        self.assertEqual(row['status'], 'ready')
+        self.assertTrue(row['refresh_profile'])
+        state = self.catalog.catalog_status()
+        self.assertEqual(state['counts']['ready'], 1)
+        self.assertTrue(state['available'])
+        self.assertEqual((state['status'],state['discovery_done']), ('complete',True))
+        self.assertEqual(self.catalog._read('SELECT id,layout FROM deck_templates ORDER BY id'),before)
+
+    def test_admin_lists_prepared_legacy_devices_as_pending_scope_without_admitting_them(self):
+        key = self.ready()
+        with self.connection() as conn, conn.cursor() as cursor:
+            cursor.execute("UPDATE device_catalog_jobs SET profile=profile-'is_liquid_handling_robot'-'robot_evidence' WHERE lookup_key=%s",(key,))
+        rows = self.client.get('/admin/devices').get_json()
+        self.assertEqual(len(rows),1)
+        self.assertEqual(rows[0]['status'],'ready')
+        self.assertTrue(rows[0]['scope_pending'])
+        self.assertEqual(self.client.get('/devices/equipment').get_json(),[])
+        self.assertEqual(self.catalog.job_status(key)['status'],'queued')
+
+    def test_restart_recovers_prepared_entries_requeued_by_previous_scope_migration(self):
+        import daily_tasks
+        key = self.ready()
+        with self.connection() as conn, conn.cursor() as cursor:
+            cursor.execute("UPDATE device_catalog_jobs SET status='queued',refresh_profile=TRUE,profile=profile-'is_liquid_handling_robot'-'robot_evidence' WHERE lookup_key=%s",(key,))
+            cursor.execute("UPDATE device_catalog_build SET status='building',discovery_done=FALSE WHERE id=1")
+            daily_tasks.record_completion(cursor,'liquid-handler-discovery')
+            self.catalog.init_catalog_tables(cursor)
+        state = self.catalog.catalog_status()
+        self.assertEqual(self.catalog.find_device(key)['status'],'ready')
+        self.assertEqual(state['counts']['ready'],1)
+        self.assertNotIn('queued',state['counts'])
+        self.assertTrue(state['available'])
+
+    def test_scope_recovery_requires_prepared_assets_and_preserves_explicit_resets(self):
+        key = self.ready()
+        with self.connection() as conn, conn.cursor() as cursor:
+            cursor.execute("UPDATE device_catalog_jobs SET status='queued',reset_layout=TRUE,profile=profile-'is_liquid_handling_robot'-'robot_evidence' WHERE lookup_key=%s",(key,))
+            self.catalog.init_catalog_tables(cursor)
+        self.assertEqual(self.catalog.find_device(key)['status'],'queued')
+        with self.connection() as conn, conn.cursor() as cursor:
+            cursor.execute("UPDATE device_catalog_jobs SET reset_layout=FALSE WHERE lookup_key=%s",(key,))
+            with patch('documentation_index.prepared_devices',return_value=set()):
+                self.catalog.init_catalog_tables(cursor)
+        self.assertEqual(self.catalog.find_device(key)['status'],'queued')
+        with self.connection() as conn, conn.cursor() as cursor:
+            cursor.execute('DELETE FROM deck_templates')
+            self.catalog.init_catalog_tables(cursor)
+        self.assertEqual(self.catalog.find_device(key)['status'],'queued')
+
+    def test_scope_only_verification_reuses_prepared_workspace_and_documentation(self):
+        key = self.ready()
+        with self.connection() as conn, conn.cursor() as cursor:
+            cursor.execute("UPDATE device_catalog_jobs SET profile=profile-'is_liquid_handling_robot'-'robot_evidence',refresh_profile=TRUE WHERE lookup_key=%s",(key,))
+        self.profile.reset_mock(); self.geometry.reset_mock(); self.docs_preload.reset_mock()
+        with patch.object(self.library,'get_device_deck') as workspace:
+            self.catalog._integrate(key,'test-key',automatic=True)
         self.profile.assert_called_once()
-        saved=self.catalog.find_device(PROFILE['name'])['profile']
-        self.assertTrue(saved['programmable'])
-        self.assertNotIn('Liquid handling',saved['categories'])
-        docs.assert_called_once_with(PROFILE['name'],'test-key',check_updates=False)
+        workspace.assert_not_called();self.geometry.assert_not_called();self.docs_preload.assert_not_called()
+        row = self.catalog.find_device(key)
+        self.assertEqual(row['status'],'ready')
+        self.assertTrue(row['profile']['is_liquid_handling_robot'])
+        self.assertFalse(row['refresh_profile'])
+
+    def test_failed_scope_check_keeps_prepared_work_and_does_not_requeue_on_restart(self):
+        key = self.ready()
+        with self.connection() as conn, conn.cursor() as cursor:
+            cursor.execute("UPDATE device_catalog_jobs SET profile=profile-'is_liquid_handling_robot'-'robot_evidence',refresh_profile=TRUE WHERE lookup_key=%s",(key,))
+        self.profile.side_effect=ValueError('Scope evidence temporarily unavailable')
+        self.catalog._integrate(key,'test-key',automatic=True)
+        with self.connection() as conn, conn.cursor() as cursor:
+            self.catalog.init_catalog_tables(cursor)
+        row = self.catalog.find_device(key)
+        self.assertEqual(row['status'],'ready')
+        self.assertFalse(row['refresh_profile'])
+        self.assertIn('Scope evidence',row['error'])
+
+    def test_legacy_scope_is_reverified_before_cached_device_is_ready(self):
+        key = self.ready()
+        with self.connection() as conn, conn.cursor() as cursor:
+            cursor.execute("UPDATE device_catalog_jobs SET profile=profile-'is_liquid_handling_robot'-'robot_evidence' WHERE lookup_key=%s",(key,))
+        self.assertEqual(self.catalog.job_status(key)['status'], 'queued')
+        self.profile.reset_mock()
+        self.catalog._integrate(key, 'test-key')
+        self.profile.assert_called_once()
+        self.assertEqual(self.catalog.job_status(key)['status'], 'ready')
 
     def test_startup_skips_completed_discovery_but_resumes_pending_work(self):
         with self.connection() as conn, conn.cursor() as cursor:
             cursor.execute("UPDATE device_catalog_build SET status='complete',discovery_done=TRUE WHERE id=1")
-        with patch.object(self.catalog,'_submit') as submit, self.assertLogs(self.catalog._log,level='INFO') as logs:
+        with patch.object(self.catalog,'_submit') as submit, self.assertNoLogs(self.catalog._log,level='INFO'):
             self.start_catalog('test-key')
+            self.start_catalog('test-key')  # Page refreshes repeat this check.
         submit.assert_not_called()
-        self.assertIn('already complete',' '.join(logs.output))
         with self.connection() as conn, conn.cursor() as cursor:
             cursor.execute("INSERT INTO device_catalog_jobs(lookup_key,requested_name) VALUES('pendinghandler','Pending handler')")
         with patch.object(self.catalog,'_submit') as submit:
@@ -391,6 +940,35 @@ class CatalogAdminTests(unittest.TestCase):
         with patch.object(self.catalog,'_submit') as submit:
             self.start_catalog('test-key')
         submit.assert_called_once_with('bootstrap',self.catalog._bootstrap,'test-key')
+
+    def test_manual_update_history_survives_startup_and_postpones_scheduled_work(self):
+        import daily_tasks
+        from datetime import timedelta
+        self.admin.update_device_database(1, 'test-key')
+        before = self.catalog.catalog_status()['history']
+        self.assertEqual(before['liquid-handler-discovery']['source'], 'manual update')
+        self.assertEqual(before['liquid-handler-catalog']['source'], 'manual update')
+        with patch.object(self.catalog, '_submit'):
+            self.start_catalog('test-key')
+        self.assertEqual(self.catalog.catalog_status()['history'], before)
+        callback = Mock()
+        with patch.object(daily_tasks, 'get_db_connection', side_effect=self.connection):
+            daily_tasks.run_daily('liquid-handler-discovery', callback, lambda: 'test-key')
+            daily_tasks.run_daily('liquid-handler-catalog', callback, lambda: 'test-key', every=timedelta(days=30))
+        callback.assert_not_called()
+
+    def test_legacy_completed_catalog_seeds_history_once_from_saved_progress(self):
+        with self.connection() as conn, conn.cursor() as cursor:
+            cursor.execute("DELETE FROM app_settings WHERE key LIKE 'daily_task:liquid-handler-%'")
+            cursor.execute("UPDATE device_catalog_build SET status='complete',discovery_done=TRUE,updated_at=NOW()-INTERVAL '2 days' RETURNING updated_at")
+            previous = cursor.fetchone()[0].isoformat()
+            self.catalog.init_catalog_tables(cursor)
+        history = self.catalog.catalog_status()['history']
+        for record in history.values():
+            self.assertEqual(record['attempted_at'], previous)
+        with self.connection() as conn, conn.cursor() as cursor:
+            self.catalog.init_catalog_tables(cursor)
+        self.assertEqual(self.catalog.catalog_status()['history'], history)
 
     def test_discovery_batch_runs_three_at_a_time_and_preserves_each_billing_user(self):
         import api_budget
@@ -745,15 +1323,38 @@ class CatalogAdminTests(unittest.TestCase):
         another['identity']={'manufacturer':'Maker','model':'Model70','variant':''}
         another['features']=['Liquid handling']
         self.profile.return_value=another
-        batches=[{'devices':[{'name':'Maker Model7 Robot','source':'https://manufacturer.example/manual'}]},
-                 {'devices':[{'name':'Maker Model70','source':'https://manufacturer.example/model70'}]},
+        batches=[{'devices':[{'name':'Maker Model7 Robot','source':'https://manufacturer.example/manual'},
+                              {'name':'Maker Model70','source':'https://manufacturer.example/model70'}]},
                  {'devices':[]}]
         with patch.object(self.catalog,'OpenAI'),patch.object(self.catalog,'_answer',side_effect=batches) as search:
             self.catalog._bootstrap('test-key')
-        self.assertEqual(search.call_count,3)
+        self.assertEqual(search.call_count,2)
         self.assertEqual(len(self.admin.devices()),2)
         self.assertEqual(self.geometry.call_count,2)
         self.assertIn('Maker Model7 Robot',search.call_args_list[0].args[2]['known_devices'])
+
+    def test_discovery_stops_after_first_round_containing_only_known_models(self):
+        key=self.ready()
+        self.profile.reset_mock()
+        with patch.object(self.catalog,'OpenAI'),patch.object(self.catalog,'_answer',side_effect=[
+            {'devices':[{'name':PROFILE['name'],'source':'https://manufacturer.example/manual'}],
+             'next_query':'another search'},AssertionError('No further search is needed')]) as search:
+            self.catalog._bootstrap('test-key')
+        search.assert_called_once()
+        self.profile.assert_not_called()
+        self.assertEqual(self.catalog.find_device(key)['status'],'ready')
+        state=self.catalog._read('SELECT status,discovery_done,rounds FROM device_catalog_build WHERE id=1',one=True)
+        self.assertEqual((state['status'],state['discovery_done'],state['rounds']),('complete',True,1))
+
+    def test_discovery_stops_after_first_round_with_only_outside_shortlist_candidates(self):
+        with self.real_automatic_scope(),patch.object(self.catalog,'OpenAI'),patch.object(self.catalog,'_answer',side_effect=[
+            {'devices':[{'name':'Agilent AssayMAP Bravo G5571AA','source':'https://manufacturer.example/manual'}]},
+            AssertionError('No further search is needed')]) as search:
+            self.catalog._bootstrap('test-key')
+        search.assert_called_once()
+        self.profile.assert_not_called()
+        self.assertIsNone(self.catalog.find_device('Agilent AssayMAP Bravo G5571AA'))
+        self.assertEqual(self.catalog.catalog_status()['status'],'complete')
 
     def test_equipment_categories_infer_from_capabilities_and_save_custom_corrections(self):
         key=self.ready()
@@ -980,9 +1581,9 @@ class CatalogAdminTests(unittest.TestCase):
         with patch.dict(os.environ,{'BIOBOT_CATALOG_INITIAL_LIMIT':'1'}):
             response=self.client.post('/admin/devices/update',json={},headers=self.headers)
             self.assertEqual(response.status_code,202)
-            with patch.object(self.catalog,'OpenAI'),patch.object(self.catalog,'_answer',return_value={'devices':[{'name':'Maker Model70','source':'https://manufacturer.example/model70'}]}) as search:
+            with patch.object(self.catalog,'OpenAI'),patch.object(self.catalog,'_answer',side_effect=[{'devices':[{'name':'Maker Model70','source':'https://manufacturer.example/model70'}]},{'devices':[]}]) as search:
                 self.catalog._bootstrap('test-key')
-        search.assert_called_once()
+        self.assertEqual(search.call_count,2)
         self.assertEqual(len(self.admin.devices()),2)
         self.assertEqual(self.catalog.catalog_status()['counts']['ready'],2)
 
@@ -1175,8 +1776,8 @@ class CatalogAdminTests(unittest.TestCase):
         resume.assert_not_called()
         self.geometry.assert_not_called()
         suggestions = self.client.get('/devices/equipment?series=1').get_json()
-        self.assertEqual(suggestions[0]['kind'], 'family')
-        self.assertEqual([member['name'] for member in suggestions[0]['members']], data['options'])
+        # Unverified families are navigation suggestions, not supported physical devices.
+        self.assertEqual(suggestions, [])
 
     def test_legacy_family_error_becomes_choices_without_online_rediscovery(self):
         key = self.queue('Maker Old Family')
@@ -1258,6 +1859,51 @@ class CatalogAdminTests(unittest.TestCase):
         history=self.client.get('/chats').get_json()
         self.assertEqual(history[0]['chat_id'],result['chat_id'])
         self.assertEqual(history[0]['preparation']['status'],'error')
+
+    def test_catalog_search_retries_a_transient_api_timeout(self):
+        import httpx
+        from openai import OpenAI
+        calls=[]
+        def respond(request):
+            calls.append(request)
+            if len(calls)==1:
+                raise httpx.ReadTimeout('Temporary timeout',request=request)
+            return httpx.Response(200,json={'id':'response-search','object':'response','created_at':0,'model':'test-model',
+                'output':[{'type':'message','id':'message-search','role':'assistant','status':'completed',
+                           'content':[{'type':'output_text','text':json.dumps({'devices':[],'next_query':''}),'annotations':[]}]}]})
+        with httpx.Client(transport=httpx.MockTransport(respond)) as http:
+            with patch.object(self.catalog,'OpenAI',side_effect=lambda **kwargs:OpenAI(**kwargs,http_client=http)):
+                self.catalog._bootstrap('test-key')
+        self.assertEqual(len(calls),2)
+        self.assertEqual(self.catalog.catalog_status()['status'],'complete')
+
+    def test_exhausted_catalog_timeout_preserves_progress_and_ready_device_access(self):
+        import httpx
+        from openai import OpenAI
+        key=self.ready()
+        calls=[]
+        before=self.catalog._read('SELECT id,layout FROM deck_templates ORDER BY id')
+        with self.connection() as conn, conn.cursor() as cursor:
+            cursor.execute("DELETE FROM app_settings WHERE key LIKE 'daily_task:liquid-handler-%'")
+            cursor.execute("UPDATE device_catalog_build SET rounds=1,next_query='saved continuation',target_count=150,discovery_done=FALSE WHERE id=1")
+        def respond(request):
+            calls.append(request)
+            raise httpx.ReadTimeout('Temporary timeout',request=request)
+        with httpx.Client(transport=httpx.MockTransport(respond)) as http:
+            with patch.object(self.catalog,'OpenAI',side_effect=lambda **kwargs:OpenAI(**kwargs,http_client=http)),self.assertLogs(self.catalog._log,level='WARNING') as logs:
+                self.catalog._bootstrap('test-key')
+        self.assertEqual(len(calls),3)
+        self.assertTrue(any('Saved ready devices remain available' in line for line in logs.output))
+        row=self.catalog._read('SELECT status,rounds,next_query,target_count,discovery_done FROM device_catalog_build WHERE id=1',one=True)
+        self.assertEqual((row['status'],row['rounds'],row['next_query'],row['target_count'],row['discovery_done']),('failed',1,'saved continuation',150,False))
+        self.assertEqual(self.catalog.job_status(key)['status'],'ready')
+        self.assertTrue(self.catalog.catalog_status()['available'])
+        self.assertNotIn(b'id="maintenance-page"',self.client.get('/').data)
+        self.assertEqual(self.catalog._read('SELECT id,layout FROM deck_templates ORDER BY id'),before)
+        with patch.object(self.catalog,'OpenAI'),patch.object(self.catalog,'_answer',return_value={'devices':[]}) as search:
+            self.catalog._bootstrap('test-key')
+        self.assertEqual(search.call_args.args[2]['continuation'],'saved continuation')
+        self.assertEqual(self.catalog.catalog_status()['status'],'complete')
 
     def test_device_verification_retries_transient_provider_overload(self):
         import httpx, json

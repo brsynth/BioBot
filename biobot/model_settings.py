@@ -13,7 +13,7 @@ ROLES = {
     "main": ("Main model", "gpt-5.6-sol",
              "Protocol generation, deck binding, device layouts and compatible-item lists"),
     "light": ("Light model", "gpt-4o-mini", "Classification, quick checks and general hardware lists"),
-    "documentation": ("Documentation model", "gpt-6.2-sol", "Finding official device documentation"),
+    "documentation": ("Documentation model", "gpt-6-luna", "Finding official device documentation"),
 }
 UPDATE_MODES = {"off", "cheaper", "always"}
 MODEL_CLASSES = {"sol", "mini", "nano", "terra", "luna", "astra", "pro"}
@@ -291,7 +291,7 @@ def refresh_catalog(api_key, force=False):
             models = [{"id": model_id, **_model_prices(model_id, prices),
                        **{key: (prices.get(model_id) or {}).get(key)
                           for key in ("model_class", "class_source", "released_at", "status", "web_search")}} for model_id in ids]
-            # A failed price lookup is retried at the next hourly pass rather than in a day.
+            # Preserve the last successful lookup time; automatic attempts are scheduled separately.
             catalog = {"checked_at": previous.get("checked_at") if price_error else datetime.now(timezone.utc).isoformat(),
                        "source": PRICING_URL, "models": models, "price_error": price_error}
             _write(cursor, "openai_catalog", catalog)
@@ -304,15 +304,5 @@ def refresh_catalog(api_key, force=False):
 
 def start_daily_refresh(get_key):
     """Refresh the model list and prices once a day in the background when a server key is configured."""
-    from threading import Thread
-
-    def loop():
-        while True:
-            try:
-                key = get_key()
-                if key:
-                    refresh_catalog(key)
-            except Exception as error:
-                print(f"OpenAI model catalog refresh failed: {error}")
-            time.sleep(3600)
-    Thread(target=loop, name="openai-catalog", daemon=True).start()
+    from daily_tasks import start_daily_task
+    start_daily_task('openai-catalog', refresh_catalog, get_key)

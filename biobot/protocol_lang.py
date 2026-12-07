@@ -153,9 +153,16 @@ class _Run:
         self.rules = [rule for rule in protocol.get("constraints", []) if isinstance(rule, dict) and rule.get("rule")]
         self.wells, self.steps, self.tips = {}, [], 0
 
-    def locate(self, spec, scope):
+    def locate(self, spec, scope, allow_position=False):
         lab_id, _, wells = render(spec, scope).partition(":")
-        lab = self.labware.get(lab_id.strip())
+        lab_id = lab_id.strip()
+        lab = self.labware.get(lab_id)
+        if lab is None and allow_position:
+            matches = [name for name, item in self.labware.items()
+                       if item.get('position') is not None and str(item['position']) == lab_id]
+            if len(matches) == 1:
+                lab_id = matches[0]
+                lab = self.labware[lab_id]
         if lab is None:
             raise ProtocolError(f"Unknown labware in {spec}.")
         result = []
@@ -494,7 +501,11 @@ def end_state_mismatches(protocol, expected):
     run, problems = _Run(protocol), []
     for item in expected:
         try:
-            lab_id, wells = run.locate(item.get("at", ""), run.params)
+            # Expected outcomes are generated separately from the protocol and
+            # may use a deck position rather than its declared labware id.
+            # Permit only an exact, unique position match here; instructions
+            # themselves must still use declared labware ids.
+            lab_id, wells = run.locate(item.get("at", ""), run.params, allow_position=True)
         except ProtocolError as error:
             problems.append(str(error))
             continue

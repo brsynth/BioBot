@@ -21,12 +21,12 @@ class SurveyResultsTests(unittest.TestCase):
 
     def setUp(self):
         fixtures.CatalogAdminTests.setUp(self)
-        docs = patch('documentation_index.prepared_devices',return_value={'Test Pipetting Robot','other'})
+        docs = patch('documentation_index.prepared_devices',return_value={'Opentrons OT-2','other'})
         self.prepared_devices = docs.start()
         self.addCleanup(docs.stop)
         with self.connection() as conn, conn.cursor() as cursor:
             cursor.execute('''INSERT INTO device_catalog_jobs(lookup_key,requested_name,device_name,device_id,status,profile)
-                VALUES('surveyhandler','Test Pipetting Robot','Test Pipetting Robot','survey_handler','ready',%s)''',
+                VALUES('surveyhandler','Opentrons OT-2','Opentrons OT-2','survey_handler','ready',%s)''',
                 (json.dumps({'programmable':True,'categories':['Liquid handling'],
                     'features':['Single-channel pipetting with disposable tips']}),))
         temporary = tempfile.TemporaryDirectory()
@@ -81,7 +81,7 @@ class SurveyResultsTests(unittest.TestCase):
         self.assertEqual(first.location,'/survey?page=2')
         self.assertEqual(self.survey_post(2, {'checks':'I checked final volumes.',
             'revisions':'None','failure_details':'The service timed out.'}).location,'/survey?page=3')
-        self.assertEqual(self.survey_post(3, {'ease':'4','trust':'3','features':'Chat'}).location,'/survey?page=4')
+        self.assertEqual(self.survey_post(3, {'ease':'4','manual_coding_time':'More time','trust':'3','features':'Chat'}).location,'/survey?page=4')
         final=self.survey_post(4, {'code_tested':'No','comments':'My feedback'})
         self.assertEqual(final.location,'/survey?done=1')
 
@@ -221,8 +221,8 @@ class SurveyResultsTests(unittest.TestCase):
         stored=user['tasks'][0]
         self.assertEqual(stored['id'],task)
         self.assertIn('96-well plate',stored['text'])
-        self.assertIn('Test Pipetting Robot',stored['text'])
-        self.assertEqual(stored['device'],'Test Pipetting Robot')
+        self.assertIn('Opentrons OT-2',stored['text'])
+        self.assertEqual(stored['device'],'Opentrons OT-2')
         self.assertIsNotNone(stored['assigned_at'])
         self.assertIsNotNone(stored['submitted_at'])
         self.assertEqual(stored['answers']['protocol_run'],'')
@@ -297,7 +297,7 @@ class SurveyResultsTests(unittest.TestCase):
                 other=assign(conn,3)
                 self.assertEqual(other['task_key'],'different')
 
-    def test_device_selection_only_uses_ready_liquid_handlers_suitable_for_pipetting(self):
+    def test_device_selection_only_uses_ready_documented_shortlisted_models(self):
         from survey_tasks import liquid_handlers
         profiles = [
             ('reader','ready',{'programmable':True,'categories':['Analysis & detection'],'features':['Single-channel pipetting']}),
@@ -305,14 +305,20 @@ class SurveyResultsTests(unittest.TestCase):
             ('acoustic','ready',{'programmable':True,'categories':['Liquid handling'],'features':['Any-well acoustic transfer']}),
             ('queued','queued',{'programmable':True,'categories':['Liquid handling'],'features':['Single-channel pipetting']}),
             ('manual','ready',{'programmable':False,'categories':['Liquid handling'],'features':['Single-channel pipetting']}),
-            ('other','ready',{'programmable':True,'categories':['Liquid handling'],'features':['Individual-well pipetting']}),
+            ('Opentrons Flex','ready',{'programmable':True,'categories':['Liquid handling'],'features':['Individual-well pipetting']}),
+            ('Beckman Coulter Life Sciences Echo 525 Acoustic Liquid Handler','ready',{'programmable':True,'categories':['Liquid handling'],'features':['Acoustic transfer']}),
+            ('Tecan Fluent 780','queued',{'programmable':True,'categories':['Liquid handling']}),
+            ('Beckman Coulter Life Sciences Echo 655 Plus Acoustic Liquid Handler','ready',{'programmable':True,'categories':['Liquid handling']}),
+            ('Beckman Coulter Life Sciences Echo 650T Plus Acoustic Liquid Handler','ready',{'programmable':False,'categories':['Liquid handling']}),
             ('missing-docs','ready',{'programmable':True,'categories':['Liquid handling'],'features':['Single-channel pipetting']}),
+            ('other','ready',{'programmable':True,'categories':['Liquid handling'],'features':['Individual-well pipetting']}),
         ]
         with self.connection() as conn, conn.cursor() as cursor:
             for name,status,profile in profiles:
                 cursor.execute('''INSERT INTO device_catalog_jobs(lookup_key,requested_name,device_name,status,profile)
                     VALUES(%s,%s,%s,%s,%s)''',(name,name,name,status,json.dumps(profile)))
-            self.assertEqual(set(liquid_handlers(conn)),{'Test Pipetting Robot','other'})
+            self.prepared_devices.return_value.update({'Opentrons Flex', 'Beckman Coulter Life Sciences Echo 525 Acoustic Liquid Handler', 'Tecan Fluent 780', 'Beckman Coulter Life Sciences Echo 650T Plus Acoustic Liquid Handler'})
+            self.assertEqual(set(liquid_handlers(conn)), {'Opentrons OT-2', 'Opentrons Flex', 'Beckman Coulter Life Sciences Echo 525 Acoustic Liquid Handler'})
         self.login(2)
         with self.connection() as conn, conn.cursor() as cursor:
             cursor.execute("UPDATE device_catalog_jobs SET status='failed'")
@@ -321,6 +327,18 @@ class SurveyResultsTests(unittest.TestCase):
             cursor.execute('SELECT COUNT(*) FROM survey_tasks')
             self.assertEqual(cursor.fetchone()[0],0)
 
+    def test_all_six_shortlisted_models_are_eligible_when_ready_and_documented(self):
+        from survey_tasks import SURVEY_DEVICES, liquid_handlers
+        self.prepared_devices.return_value.update(SURVEY_DEVICES)
+        with self.connection() as conn, conn.cursor() as cursor:
+            for name in SURVEY_DEVICES:
+                if name == 'Opentrons OT-2':
+                    continue
+                cursor.execute('''INSERT INTO device_catalog_jobs(lookup_key,requested_name,device_name,status,profile)
+                    VALUES(%s,%s,%s,'ready',%s)''', (self.catalog.lookup_key(name), name, name,
+                    json.dumps({'programmable':True,'categories':['Liquid handling']})))
+            self.assertEqual(set(liquid_handlers(conn)), set(SURVEY_DEVICES))
+
     def test_older_unfinished_task_gets_a_device_without_replacing_parameters_or_completed_history(self):
         from survey_tasks import GENERIC_INTRO, device_intro
         self.login(2)
@@ -328,7 +346,7 @@ class SurveyResultsTests(unittest.TestCase):
         with self.connection() as conn, conn.cursor() as cursor:
             cursor.execute('SELECT task_text,assigned_at FROM survey_tasks WHERE user_id=2')
             original,assigned=cursor.fetchone()
-            legacy=original.replace(device_intro('Test Pipetting Robot'),GENERIC_INTRO,1)
+            legacy=original.replace(device_intro('Opentrons OT-2'),GENERIC_INTRO,1)
             cursor.execute('UPDATE survey_tasks SET device_name=NULL,task_text=%s WHERE user_id=2',(legacy,))
         self.assertEqual(self.task(),task_id)
         with self.connection() as conn, conn.cursor() as cursor:

@@ -4,6 +4,10 @@ import re
 TEXT_VERSION = 1
 
 
+class DocumentationUnavailable(ValueError):
+    """Expected outcome when a device has no usable local documentation to index."""
+
+
 def repair_encoding(text):
     # Repair UTF-8 bytes previously decoded as Western text, without changing
     # valid Unicode or requiring the entire document to share one encoding.

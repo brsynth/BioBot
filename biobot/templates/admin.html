@@ -28,21 +28,27 @@
     <main class="admin-main">
       <input id="admin-csrf-token" type="hidden" value="{{ session.get('admin_csrf', '') }}">
       <p id="admin-feedback" role="status" aria-live="polite"></p>
-      <p id="admin-catalog-progress" class="admin-help" role="status" aria-live="polite"></p>
       <section id="admin-panel-users" role="tabpanel" aria-labelledby="admin-tab-users">
         <div class="admin-page-heading"><div><p class="admin-eyebrow">Access & accounts</p><h1>Users</h1><p>Manage accounts, daily API allowances, administrator access and password resets.</p></div><button id="admin-refresh-users" class="btn" type="button">Refresh users</button></div>
         <div class="admin-section"><h2>Access requests</h2><div id="admin-requests"></div></div>
-        <p class="admin-help">Each user starts with their own $0.50/day allowance for the shared API key; resets at 00:00 UTC. Edit a user to set any amount, 0, or Unlimited. Recharge quota adds extra allowance for today only, without changing the normal daily limit. Personal API keys are excluded. Running requests reserve allowance; web-search costs are estimates until completion and can exceed the remaining amount. Device discovery, workspace preparation, documentation downloads and indexing are excluded from user allowances.</p>
+        <div id="admin-default-quota" class="admin-section"></div>
+        <p class="admin-help">Users follow the default daily quota unless a custom quota is set. Allowances reset at 00:00 UTC. Edit a user to set any amount, 0, or Unlimited. Recharge quota adds extra allowance for today only, without changing the normal daily limit. Personal API keys are excluded. Running requests reserve allowance; web-search costs are estimates until completion and can exceed the remaining amount. Device discovery, workspace preparation, documentation downloads and indexing are excluded from user allowances.</p>
         <div id="admin-users" class="admin-record-list"></div>
         <details class="admin-section"><summary>Diagnostic settings</summary><label class="admin-toggle"><input id="debug-logs" type="checkbox"> Keep logs for successful runs</label></details>
       </section>
       <section id="admin-panel-devices" role="tabpanel" aria-labelledby="admin-tab-devices" hidden>
-        <div class="admin-page-heading"><div><p class="admin-eyebrow">Shared knowledge</p><h1>Devices</h1><p>Manage equipment capabilities, instruction languages and physical decks.</p></div><div class="admin-actions"><button id="admin-refresh-devices" class="btn" type="button">Refresh devices</button><button id="admin-update-db" class="btn" type="button" title="Check existing devices online and discover new programmable instruments">Update</button><button id="admin-reset-db" class="btn btn-danger" type="button">RESET DB</button></div></div>
+        <div class="admin-page-heading"><div><p class="admin-eyebrow">Shared knowledge</p><h1>Devices</h1><p>Manage equipment capabilities, instruction languages and physical decks.</p></div><div class="admin-actions"><button id="admin-refresh-devices" class="btn" type="button">Refresh devices</button><button id="admin-update-db" class="btn" type="button" title="Check existing devices online and discover models from the automatic shortlist">Update</button><button id="admin-sanitize-db" class="btn" type="button" title="Keep only verified programmable liquid handling robots in the shared catalog">Sanitize</button><button id="admin-reset-db" class="btn btn-danger" type="button">RESET DB</button></div></div>
+        <p id="admin-catalog-progress" class="admin-help" role="status" aria-live="polite"></p>
         <div class="admin-catalog-filters">
           <label class="admin-search">Search the catalog<input id="admin-device-search" type="search" placeholder="Device name, feature or instruction format"></label>
           <button id="admin-device-search-reset" class="btn" type="button">Reset view</button>
         </div>
         <p id="admin-device-results" class="admin-help" role="status" aria-live="polite"></p>
+        <section class="admin-section" aria-labelledby="admin-integration-heading">
+          <h2 id="admin-integration-heading">Device integration requests</h2>
+          <p class="admin-help">Review disputed classifications. Recheck uses the submitted evidence; integration still requires documented programmable robotic transfers.</p>
+          <div id="admin-integration-requests" class="admin-record-list"></div>
+        </section>
         <div id="admin-devices" class="admin-record-list"></div>
         <section id="admin-device-deck" class="admin-device-deck" aria-labelledby="admin-selected-device" hidden>
           <h2 id="admin-selected-device">Deck</h2>

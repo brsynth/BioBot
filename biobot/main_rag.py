@@ -17,6 +17,7 @@ from handlers import detect_handler
 from questionnaire import check_sufficient_info
 from workspace_context import DECK_MESSAGE, WORKSPACE_GUIDANCE, current_workspace_context
 import protocol_lang
+from protocol_setup import QUESTION_SCHEMA, SetupClarification, setup_questions, is_setup_problem, require_executable_design
 
 
 def strip_code_fences(text):
@@ -397,6 +398,7 @@ def _expected_end_state(question, protocol):
     answer = _json_answer(
         "From this request only, state the final volume of every well whose content follows from it. "
         f"Use these labware ids: {json.dumps(protocol.get('labware'))} and parameters: {json.dumps(protocol.get('parameters'))}. "
+        'Use each labware entry\'s "id" in "at", never its "position" or "identifier". '
         'Return ONLY JSON: {"expected": [{"at": "labware_id:WELLS", "volume_ul": number}]}, WELLS as "A1", "A1,A2" or "B2..B6". '
         f"Leave out wells you cannot derive.\n\nRequest: {question}")
     return answer.get("expected", []) if isinstance(answer, dict) else []
@@ -430,6 +432,7 @@ def design_protocol(question, chunks, index, handler_config, max_attempts=3, pos
     context += "\nCurrent local device profile (including administrator corrections):\n" + json.dumps({key: handler_config.get(key) for key in ("features", "constraints", "output_type", "output_format", "programming_interface")})
     prompt = (f"Documentation for {handler_config['name']}:\n---\n{context}\n---\n"
               f"Write this request as a protocol for BioBot's simulator; device code is generated later.\n{protocol_lang.LANGUAGE_SPEC}\n"
+              + WORKSPACE_GUIDANCE + '\n' + QUESTION_SCHEMA + '\n'
               + (f"\nThe deck's positions are exactly: {json.dumps(positions)}. Labware must use these ids.\n" if positions else "")
               + f"\nRequest: {question}")
     expected, text, problems = None, "", []
@@ -439,6 +442,9 @@ def design_protocol(question, chunks, index, handler_config, max_attempts=3, pos
         try:
             text = strip_code_fences(run_gpt(prompt))
             protocol = json.loads(text)
+            clarification = setup_questions(protocol)
+            if clarification:
+                raise SetupClarification(clarification)
             if os.environ.get("BIOBOT_DEVICE") and isinstance(protocol, dict):
                 protocol["device"] = os.environ["BIOBOT_DEVICE"]  # the chat's locked device
             if not isinstance(protocol, dict):
@@ -449,7 +455,8 @@ def design_protocol(question, chunks, index, handler_config, max_attempts=3, pos
             for rule in handler_config.get("constraints") or []:
                 if rule.get("rule") and rule.get("applies_to") in {"transfer", "mix", "step", "well", "device_op"} and rule not in declared:
                     declared.append(rule)
-            protocol_lang.expand(protocol, positions)
+            expansion = protocol_lang.expand(protocol, positions)
+            require_executable_design(expansion)
             if expected is None:
                 expected = _expected_end_state(question, protocol)
             problems = protocol_lang.end_state_mismatches(protocol, expected)
@@ -458,6 +465,20 @@ def design_protocol(question, chunks, index, handler_config, max_attempts=3, pos
         if not problems:
             return json.dumps(protocol, indent=2, ensure_ascii=False), []
         prompt += f"\n\nYour previous protocol:\n{text}\nfails these checks:\n- " + "\n- ".join(problems) + "\nReturn the corrected protocol."
+    if is_setup_problem(problems):
+        try:
+            clarification = setup_questions(_json_answer(
+                f'{prompt}\n\nThe remaining setup problems are: {json.dumps(problems)}. '
+                'Return only the setup questionnaire described above, asking the minimum physical facts needed '
+                'to complete this request. Do not return an empty or failed protocol.'))
+        except (ValueError, TypeError):
+            clarification = None
+        if not clarification:
+            clarification = {'message': 'I need one detail to finish setting up the requested experiment.',
+                             'questions': [{'id': 'available_sample_holders',
+                                            'question': 'Which sample holders are available for the source and destination?',
+                                            'type': 'single', 'options': [], 'allow_other': True}], 'constraints': []}
+        raise SetupClarification(clarification)
     return text, problems
 
 
@@ -560,7 +581,11 @@ if index is None or not chunks:
 # 5. Design the protocol for the simulator; device code is generated only at export.
 log("RUN", f"mode: {'export' if export_mode else 'chat'}\nuser query:\n{user_query}\n\nconsolidated query:\n{consolidated_query}")
 if not export_mode:
-    protocol, problems = design_protocol(consolidated_query, chunks, index, handler_config, positions=deck_positions(chat_history))
+    try:
+        protocol, problems = design_protocol(consolidated_query, chunks, index, handler_config, positions=deck_positions(chat_history))
+    except SetupClarification as clarification:
+        print('QUESTIONS:' + json.dumps(clarification.questions), flush=True)
+        sys.exit(0)
     print("FORMAT:json", flush=True)
     if problems:
         print("FAILED_CODE:The protocol still fails these checks:\n- " + "\n- ".join(problems) + "___CODE_SEP___" + protocol, flush=True)

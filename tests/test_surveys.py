@@ -25,3 +25,18 @@ class SurveyValidationTests(unittest.TestCase):
         values,errors=page_answers(page,{'choice':'Yes','scale':'5','run':'own-run'},{},{'own-run':'Own run'})
         self.assertEqual(errors,[])
         self.assertFalse(incomplete(page,values))
+
+
+class ScriptAttachmentTests(unittest.TestCase):
+    def test_text_upload_keeps_code_and_removes_path_components(self):
+        import json
+        from surveys import script_attachment
+        identifier, payload = script_attachment(r'C:\Downloads\robot.py', b'print("example")\n')
+        self.assertTrue(identifier.startswith('upload:'))
+        self.assertEqual(json.loads(payload), {'name':'robot.py', 'code':'print("example")\n'})
+
+    def test_rejects_empty_oversized_and_binary_uploads(self):
+        from surveys import script_attachment, UPLOAD_LIMIT
+        for data in (b'', b'  ', b'a' * (UPLOAD_LIMIT+1), b'\x00binary', b'\xff'):
+            with self.subTest(data=data[:20]), self.assertRaises(ValueError):
+                script_attachment('file', data)

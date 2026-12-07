@@ -15,7 +15,7 @@
     <h2>Preparing BioBot</h2>
     <p>Discovering programmable liquid handlers and preparing their workspaces.</p>
     <p id="maintenance-progress" role="status" aria-live="polite">{{ catalog.counts.get('ready', 0) }} devices ready</p>
-    <p id="maintenance-detail">The page will open automatically when discovery is complete.</p>
+    <p id="maintenance-detail">The page will open automatically as soon as a device is ready.</p>
     {% if is_admin %}<a id="admin-workspace-link" href="/admin">Open Administration</a>{% endif %}
     <a href="/logout">Sign out</a>
     <footer class="login-funding">{{ funding_acknowledgement() }}</footer>

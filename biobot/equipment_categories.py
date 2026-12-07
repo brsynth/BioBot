@@ -54,3 +54,45 @@ def require_discovered_categories(profile):
     if not categories:
         raise ValueError('Discovery did not establish an equipment category from documented capabilities. Retry discovery to complete this entry.')
     return {**profile, 'categories': categories}
+
+
+ROBOT_SCOPE = """Support only programmable liquid handling robots whose primary function is automated,
+user-programmable transfer of liquids between addressable source and destination wells or vessels.
+Include robotic pipetting workstations and programmable acoustic liquid-transfer robots.
+Require documented control over transfers (sources, destinations and volumes), using methods,
+protocol files, commands or an API. A programmable display, fixed dispensing cycle, or generic
+integration interface alone is insufficient. Exclude manual/electronic handheld pipettes,
+fixed-head assisted pipettors without programmable source-to-destination transfers, media/Petri-dish
+fillers, bulk-only reagent dispensers, plate washers, pumps, and instruments whose primary function
+is measurement, imaging, thermal processing or other non-liquid-transfer work. Do not infer robotic
+liquid-transfer capability merely from dispensing or a Liquid handling category. On-demand support is based on documented capabilities; automatic discovery has a separate platform
+shortlist. Require evidence for this exact physical model from official documentation."""
+
+
+def is_liquid_handling_robot(profile):
+    """Fail closed unless discovery recorded explicit, source-backed robot eligibility."""
+    from urllib.parse import urlparse
+    if not isinstance(profile, dict) or profile.get('programmable') is not True:
+        return False
+    if profile.get('is_liquid_handling_robot') is not True:
+        return False
+    evidence = profile.get('robot_evidence')
+    if not isinstance(evidence, list):
+        return False
+    for source in evidence:
+        if not isinstance(source, dict) or not isinstance(source.get('claim'), str) or not source['claim'].strip():
+            continue
+        try:
+            url = urlparse(source.get('url', ''))
+            if url.scheme in {'http', 'https'} and url.hostname:
+                return True
+        except (ValueError, TypeError, AttributeError):
+            continue
+    return False
+
+
+class DeviceScopeRejected(ValueError):
+    """An identified model failed the robot-scope check and may be appealed."""
+    def __init__(self, device, message='Only programmable liquid handling robots are supported. This device is outside that scope.'):
+        super().__init__(message)
+        self.device = device.strip()[:200]

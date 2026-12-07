@@ -37,6 +37,7 @@ function setup() {
     addThinkingMessage:()=>1, renderUserMessage(){}, scrollToBottom(){}, closeSidebar(){}, selectChatListItem(){},
     appendChunkToBotMessage(node,text) {node.textContent+=text;}, buildDeckLink:code=>Object.assign(new Element(),{className:'protocol-deck-link',_protocolCode:code}),
     refreshChatList:async()=>ctx.syncChatActivity(), localStorage:{setItem(){},removeItem(){}}, alert(){},
+    sessionStorage: (() => {const data = new Map(); return {getItem:key=>data.get(key), setItem:(key,value)=>data.set(key,value), removeItem:key=>data.delete(key)};})(),
     TextDecoder, AbortController, clearInterval(){}, setTimeout(){}, console:{error(){}},
     fetch:async (url,options={})=>{
       requests.push({url,method:options.method || 'GET',body:options.body ? JSON.parse(options.body) : undefined});
@@ -321,4 +322,33 @@ test('deck edit replies update the private workspace without opening a generated
   assert.equal(w.decks.length,0);
   assert.equal(w.jobs.get('a').status,'done');
   assert.equal(w.jobs.get('a').view.querySelectorAll('.protocol-deck-link').length,0);
+});
+
+test('a refused prompt survives reopening its chat and is cleared after an accepted retry', async () => {
+  const w = setup();
+  const normalFetch = w.ctx.fetch;
+  w.ctx.fetch = async (url, options) => url.endsWith('/stream')
+    ? {ok:false,status:400,json:async()=>({error:'No credits'})} : normalFetch(url, options);
+  await w.ctx.sendMessage({message:'Transfer 20 uL'});
+  assert.equal(w.ctx.document.getElementById('user-input').value, 'Transfer 20 uL');
+  w.ctx.document.getElementById('user-input').value = '';
+  await w.ctx.loadChatHistory('a');
+  assert.equal(w.ctx.document.getElementById('user-input').value, 'Transfer 20 uL');
+  w.ctx.fetch = normalFetch;
+  const retry = w.ctx.sendMessage(); await tick();
+  w.streams.get('a')('Received'); await retry;
+  assert.equal(w.ctx.pendingChatPrompt('a'), '');
+});
+
+test('a pending prompt is isolated by chat and user and ignores late chat restoration', () => {
+  const w = setup();
+  w.ctx.document.body = {dataset:{userId:'1'}};
+  w.ctx.pendingChatPrompt('a', 'Private prompt');
+  assert.equal(w.ctx.pendingChatPrompt('b'), '');
+  w.ctx.document.body.dataset.userId = '2';
+  assert.equal(w.ctx.pendingChatPrompt('a'), '');
+  w.ctx.document.body.dataset.userId = '1';
+  w.ctx.currentChatId = 'b';
+  w.ctx.restorePendingChatPrompt('a');
+  assert.equal(w.ctx.document.getElementById('user-input').value, '');
 });

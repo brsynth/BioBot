@@ -5,12 +5,13 @@ const vm = require('node:vm');
 const source = fs.readFileSync(`${__dirname}/../biobot/static/script.js`, 'utf8');
 const helpers = source.slice(source.indexOf('function setTrashView('), source.indexOf('// Close modals on backdrop click'));
 
-function setup({ current = 'current', fail = false } = {}) {
+function setup({ current = 'current', fail = false, approve = true } = {}) {
   const calls = [], loaded = [], errors = [], selected = [];
   const header = {}, button = { classList: { toggle() {} }, setAttribute() {} };
   const context = vm.createContext({
     document: { querySelector: () => header, getElementById: () => button },
     syncChatActivity:Object.assign(()=>{}, {history:new Map()}),
+    confirm: () => approve,
     currentChatId: current, showingTrash: false, chatRequestController: null, chatRequestDone: Promise.resolve(),
     localStorage: { removeItem() {} }, alert: error => errors.push(error),
     refreshChatList: async () => [{ chat_id: 'next' }],
@@ -63,4 +64,13 @@ test('failed move refreshes the list and reports the error', async () => {
   assert.equal(w.errors.length, 1);
   assert.deepEqual(w.loaded, []);
   assert.deepEqual(w.selected, ['current']);
+});
+
+test('canceling Trash leaves the conversation, deck and row untouched', async () => {
+  const w = setup({approve:false});
+  let removed = false;
+  await w.context.trashChat('current', {remove() {removed = true;}});
+  assert.equal(removed, false);
+  assert.deepEqual(w.calls, []);
+  assert.deepEqual(w.loaded, []);
 });
