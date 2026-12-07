@@ -351,7 +351,8 @@ def start_catalog(api_key=None, force=False):
         (SELECT COUNT(*) FROM device_catalog_jobs WHERE canonical_key IS NULL AND status='failed') AS failed_candidates
         FROM device_catalog_build WHERE id=1""", one=True)
     if state and state['status'] == 'complete' and state['discovery_done'] and not state['pending_work']:
-        _log.info("Liquid-handler discovery pass already complete; no interrupted work to resume. "
+        # Page loads check this too; a no-op should not fill the server's INFO log.
+        _log.debug("Liquid-handler discovery pass already complete; no interrupted work to resume. "
                   "%s identified devices await documentation; %s failed candidates. "
                   "Use Admin > Devices > Update to recheck these candidates.",
                   state['awaiting_documentation'],state['failed_candidates'])

@@ -60,6 +60,73 @@ class ApiBudgetTests(unittest.TestCase):
         self.assertEqual(self.client.patch('/admin/users/1', headers=self.headers,
                                          json={'daily_api_limit': None}).status_code, 403)
 
+    def test_global_default_preserves_manual_limits_and_applies_to_new_users(self):
+        url = '/admin/users/default-quota'
+        self.assertEqual(self.client.get(url).json, {'daily_api_limit': 0.5})
+        self.set_limit(0, user=2)
+        self.set_limit(None, user=3)
+        response = self.client.patch(url, headers=self.headers,
+                                     json={'daily_api_limit': 1.25, 'apply_to_all': False})
+        self.assertEqual(response.status_code, 200)
+        self.config.init_db()  # The installation setting survives startup initialization.
+        with self.connection() as conn, conn.cursor() as cursor:
+            cursor.execute("INSERT INTO users(id,email) VALUES(4,'new@example.test')")
+            self.assertEqual(self.budget.daily_limit(cursor, 4), Decimal('1.25'))
+            self.assertEqual(self.budget.daily_limit(cursor, 1), Decimal('1.25'))
+            self.assertEqual(self.budget.daily_limit(cursor, 2), Decimal('0'))
+            self.assertIsNone(self.budget.daily_limit(cursor, 3))
+        users = self.client.get('/admin/users').json
+        self.assertEqual([user['daily_api_limit'] for user in users], [1.25, 0, None, 1.25])
+        self.assertEqual([user['uses_default_quota'] for user in users], [True, False, False, True])
+        self.assertEqual(self.client.get(url).json, {'daily_api_limit': 1.25})
+
+    def test_apply_default_to_all_replaces_manual_limits_without_erasing_usage_or_recharges(self):
+        self.set_limit(1, user=1)
+        reservation = self.reserve()
+        self.admin.recharge_quota(1, 0.25, 1)
+        spent = self.total()
+        self.set_limit(0, user=2)
+        self.set_limit(None, user=3)
+        response = self.client.patch('/admin/users/default-quota', headers=self.headers,
+                                     json={'daily_api_limit': 0.75, 'apply_to_all': True})
+        self.assertEqual(response.status_code, 200)
+        users = self.client.get('/admin/users').json
+        self.assertTrue(all(user['uses_default_quota'] and user['daily_api_limit'] == 0.75 for user in users))
+        self.assertEqual(users[0]['daily_api_credit'], 0.25)
+        self.assertEqual(self.total(), spent)
+        with self.connection() as conn, conn.cursor() as cursor:
+            cursor.execute("SELECT changed_fields FROM admin_audit WHERE action='set_default_user_quota'")
+            self.assertEqual(cursor.fetchone()[0], {'daily_api_limit': 0.75, 'apply_to_all': True})
+        self.assertIsNotNone(reservation)
+
+    def test_global_default_zero_and_unlimited_are_enforced(self):
+        url = '/admin/users/default-quota'
+        for amount in (0, None):
+            response = self.client.patch(url, headers=self.headers,
+                                         json={'daily_api_limit': amount, 'apply_to_all': False})
+            self.assertEqual(response.status_code, 200)
+            if amount == 0:
+                with self.assertRaises(self.budget.BudgetError):
+                    self.reserve()
+            else:
+                # Unlimited requests still record usage, but can exceed the old default.
+                self.assertIsNotNone(self.reserve(max_output_tokens=1_000_000))
+                self.assertGreater(self.total(), Decimal('0.5'))
+            self.assertEqual(self.client.get('/admin/users').json[0]['daily_api_limit'], amount)
+
+    def test_global_quota_requires_admin_csrf_and_valid_explicit_bulk_choice(self):
+        url = '/admin/users/default-quota'
+        body = {'daily_api_limit': 1, 'apply_to_all': False}
+        self.assertEqual(self.client.patch(url, json=body).status_code, 403)
+        for invalid in ({}, {'daily_api_limit': 1}, {**body, 'apply_to_all': 'true'},
+                        {**body, 'extra': 1}, *[{**body, 'daily_api_limit': value}
+                        for value in (-1, 'NaN', 'Infinity', True, '', 0.0000001, 1000001)]):
+            self.assertEqual(self.client.patch(url, json=invalid, headers=self.headers).status_code, 400)
+        self.assertEqual(self.client.get(url).json, {'daily_api_limit': 0.5})
+        self.login(2)
+        self.assertEqual(self.client.get(url).status_code, 403)
+        self.assertEqual(self.client.patch(url, json=body, headers=self.headers).status_code, 403)
+
     def test_new_device_and_documentation_setup_bypass_zero_daily_allowance(self):
         import documentation_index as docs
         self.set_limit(0)

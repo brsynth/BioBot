@@ -25,7 +25,7 @@ function setup({users = [{id:1,first_name:'First',email:'admin@example.test',adm
   get('admin-panel-devices').append(get('admin-devices'),get('admin-device-deck'));
   const timers=new Map(), calls=[];
   let serial=0;
-  const state={devices,integrationRequests,models,survey,studentSurvey:{users:[],questions:[],tracking_started_at:'2026-12-02T12:00:00Z'},
+  const state={devices,integrationRequests,models,survey,defaultQuota:0.5,studentSurvey:{users:[],questions:[],tracking_started_at:'2026-12-02T12:00:00Z'},
     studentRun:{protocol:'{"program":[]}',code:'print("Student script")',generated_at:'2026-12-02T12:00:00Z'},modelError:false};
   const context=vm.createContext({document:{getElementById:get,createElement:tag=>new Element(tag),body:{dataset:{userId:'1'}}},window:{},AbortController,
     Option:class extends Element {constructor(text,value,defaultSelected,selected){super('option');this.textContent=text;this.value=value;this.selected=selected;}},
@@ -33,6 +33,15 @@ function setup({users = [{id:1,first_name:'First',email:'admin@example.test',adm
     fetch:async(url,options)=>{
       calls.push({url,options});
       let data=url==='/admin/users' ? users : state.devices;
+      if(url==='/admin/users/default-quota') {
+        if(options.method==='PATCH') {
+          const body=JSON.parse(options.body); state.defaultQuota=body.daily_api_limit;
+          for(const user of users) if(body.apply_to_all || user.uses_default_quota) {
+            user.daily_api_limit=state.defaultQuota; user.uses_default_quota=true;
+          }
+        }
+        data={daily_api_limit:state.defaultQuota};
+      }
       if(url==='/devices/catalog') data=catalog;
       if(url==='/admin/devices/integration-requests') data=state.integrationRequests;
       if(url==='/admin/survey') data=state.survey;
@@ -489,4 +498,39 @@ test('device integration reviews preserve note drafts and send the administrator
   assert.equal(call.options.headers['X-CSRF-Token'],'csrf');
   assert.deepEqual(JSON.parse(call.options.body),{action:'recheck',note:'Check chapter 4'});
   assert.match(w.text(box),/Checking evidence/);
+});
+
+
+test('global default quota preserves custom values unless apply to all is checked',async()=>{
+  const users=[{id:1,email:'default@example.test',daily_api_limit:0.5,uses_default_quota:true},
+    {id:2,email:'custom@example.test',daily_api_limit:0.25,uses_default_quota:false}];
+  const w=setup({users}); await w.context.window.adminConsole.open();
+  const controls=()=>{const flatten=root=>[root,...root.children.flatMap(flatten)];return flatten(w.get('admin-default-quota'));};
+  const byId=id=>controls().find(node=>node.id===id);
+  const save=()=>controls().find(node=>node.textContent==='Save default quota').events.click();
+  assert.equal(byId('admin-default-quota-all').checked,false);
+  byId('admin-default-quota-amount').value='1.25';await save();
+  assert.equal(users[0].daily_api_limit,1.25);assert.equal(users[1].daily_api_limit,0.25);
+  assert.match(w.get('admin-feedback').textContent,/Custom user quotas are retained/);
+  byId('admin-default-quota-amount').value='0';byId('admin-default-quota-all').checked=true;await save();
+  const body=JSON.parse(w.calls.filter(call=>call.url==='/admin/users/default-quota'&&call.options.method==='PATCH').at(-1).options.body);
+  assert.deepEqual(body,{daily_api_limit:0,apply_to_all:true});
+  assert.ok(users.every(user=>user.daily_api_limit===0&&user.uses_default_quota));
+  assert.equal(byId('admin-default-quota-all').checked,false);
+  byId('admin-default-quota-unlimited').checked=true;byId('admin-default-quota-unlimited').events.change();
+  assert.equal(byId('admin-default-quota-amount').disabled,true);await save();
+  assert.equal(w.state.defaultQuota,null);assert.ok(users.every(user=>user.daily_api_limit===null));
+});
+
+test('editing other user fields retains default quota inheritance',async()=>{
+  const w=setup({users:[{id:1,email:'user@example.test',daily_api_limit:0.5,uses_default_quota:true}]});
+  await w.context.window.adminConsole.open();
+  const flatten=root=>[root,...root.children.flatMap(flatten)];
+  const row=w.get('admin-users').children[0];
+  await flatten(row).find(item=>item.textContent==='Edit user').events.click();
+  const controls=flatten(row);
+  controls.find(item=>item.type==='number').value='0.5';
+  await controls.find(item=>item.textContent==='Save changes').events.click();
+  const body=JSON.parse(w.calls.find(call=>call.url==='/admin/users/1'&&call.options.method==='PATCH').options.body);
+  assert.equal(Object.hasOwn(body,'daily_api_limit'),false);
 });

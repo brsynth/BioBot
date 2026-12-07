@@ -552,6 +552,22 @@ def admin_users():
     return jsonify([{**row, "server_owner": is_owner(row["email"])} for row in users()])
 
 
+@app.route('/admin/users/default-quota', methods=['GET', 'PATCH'])
+def admin_default_user_quota():
+    from admin_console import default_user_quota, set_default_user_quota
+    if request.method == 'GET':
+        if not _admin_or_403():
+            return jsonify({'error': 'Admins only'}), 403
+        return jsonify(default_user_quota())
+    actor, error = _admin_write()
+    if error:
+        return error
+    try:
+        return jsonify(set_default_user_quota(request.get_json(silent=True), actor))
+    except ValueError as error:
+        return jsonify({'error': str(error)}), 400
+
+
 @app.route("/admin/survey", methods=["GET"])
 def admin_survey_results():
     if not _admin_or_403():
