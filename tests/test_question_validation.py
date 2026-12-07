@@ -272,6 +272,32 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual(len(reply), 1)
         self.assertTrue(reply[0].startswith(engine.QUESTIONS_MARKER))
 
+    def test_setup_questions_replace_earlier_warnings_and_remain_valid_json(self):
+        questions = {"message": "Complete the mosquito X1 setup", "questions": [
+            {"id": "plate", "question": "Which plate (µL)?", "type": "single", "options": []}]}
+        process = Mock(stdout=iter([
+            "STEP:Checking protocol feasibility...\n",
+            "Feasible with warnings: confirm the plate setup.\n",
+            "STEP:Detected platform: SPT Labtech mosquito X1\n",
+            "QUESTIONS:" + json.dumps(questions) + "\n",
+            "STEP:Finishing...\n",
+        ]), returncode=0)
+        with patch.object(engine, "check_sufficient_info", return_value=None), \
+             patch.object(engine.subprocess, "Popen", return_value=process):
+            reply = list(engine.process_user_query("Survey task for mosquito X1", [], "model", api_key="key"))
+        self.assertTrue(all(chunk.startswith(engine.RAG_STATUS_PREFIX) for chunk in reply[:-1]))
+        self.assertTrue(reply[-1].startswith(engine.QUESTIONS_MARKER))
+        self.assertEqual(json.loads(reply[-1][len(engine.QUESTIONS_MARKER):]), questions)
+        self.assertFalse(any(engine.FORMAT_MARKER in chunk for chunk in reply))
+
+    def test_failed_subprocess_does_not_stream_questions_before_its_error(self):
+        process = Mock(stdout=iter(['QUESTIONS:{"questions":[{"id":"plate","question":"Which plate?"}]}\n']), returncode=1)
+        with patch.object(engine, "check_sufficient_info", return_value=None), \
+             patch.object(engine.subprocess, "Popen", return_value=process), patch("builtins.print"):
+            reply = engine.process_user_query("Survey task", [], "model", api_key="key")
+            with self.assertRaisesRegex(RuntimeError, "Protocol generation failed"):
+                next(reply)
+
     def test_general_chat_has_workspace_capabilities_and_current_protocol(self):
         from workspace_context import PROTOCOL_MESSAGE, WORKSPACE_GUIDANCE
         client = Mock()
