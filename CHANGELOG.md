@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v1.8.0-rc.16 (2026-12-07)
+
+### Bug Fixes
+
+- Preserve protocol and documentation context during device export
+  ([`8964288`](https://github.com/brsynth/BioBot/commit/89642884a54c7dd5f213881fa412e4acb3f9b497))
+
+
 ## v1.8.0-rc.15 (2026-12-07)
 
 ### Bug Fixes
