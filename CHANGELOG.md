@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v1.8.0-rc.13 (2026-12-07)
+
+### Bug Fixes
+
+- Stop discovery after the first round without additions
+  ([`2855671`](https://github.com/brsynth/BioBot/commit/2855671e30415618757b6c57342985b359382d9d))
+
+
 ## v1.8.0-rc.12 (2026-12-05)
 
 ### Features

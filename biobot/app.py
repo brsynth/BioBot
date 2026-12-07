@@ -1,4 +1,4 @@
-__version__ = "1.8.0-rc.12"
+__version__ = "1.8.0-rc.13"
 
 from flask import Flask, request, jsonify, render_template, redirect, url_for, session, flash, Response, stream_with_context
 import uuid
