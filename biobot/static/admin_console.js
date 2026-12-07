@@ -202,9 +202,38 @@
     event.currentTarget.disabled = true;
     try {await loadPanel('survey', refreshSurvey);} finally {event.currentTarget.disabled = false;}
   });
+  function renderDefaultQuota(settings) {
+    const box = document.getElementById('admin-default-quota');
+    box.replaceChildren(node('h2', 'Default daily quota'));
+    box.appendChild(node('p', 'Applies to new users and existing users without a custom quota. Changes take effect immediately for their next API request.', 'admin-help'));
+    const form = node('div', undefined, 'admin-editor');
+    const amount = field(form, 'Daily allowance per user (USD)', String(settings.daily_api_limit ?? ''), 'number');
+    amount.id = 'admin-default-quota-amount';
+    amount.min = '0'; amount.max = '1000000'; amount.step = 'any';
+    const unlimitedLabel = node('label', 'Unlimited', 'admin-toggle');
+    const unlimited = node('input'); unlimited.type = 'checkbox'; unlimited.checked = settings.daily_api_limit === null;
+    unlimited.id = 'admin-default-quota-unlimited';
+    amount.disabled = unlimited.checked;
+    unlimitedLabel.appendChild(unlimited);
+    unlimited.addEventListener('change', () => {amount.disabled = unlimited.checked;});
+    const allLabel = node('label', 'Apply to all existing users, including manually set quotas', 'admin-toggle');
+    const all = node('input'); all.type = 'checkbox'; all.checked = false; all.id = 'admin-default-quota-all';
+    allLabel.appendChild(all);
+    form.append(unlimitedLabel, allLabel, node('p', 'Applying to all replaces custom quotas with this default. Today’s usage and extra recharges are kept.', 'admin-help'));
+    form.appendChild(button('Save default quota', async () => {
+      if (!unlimited.checked && (!amount.reportValidity() || !amount.value.trim() || !Number.isFinite(Number(amount.value)) || Number(amount.value) < 0)) {
+        throw Error('Enter 0 or a positive USD amount, or select Unlimited.');
+      }
+      await api('/admin/users/default-quota', 'PATCH', {daily_api_limit:unlimited.checked ? null : Number(amount.value), apply_to_all:all.checked});
+      message(all.checked ? 'Default quota saved and applied to all users.' : 'Default quota saved. Custom user quotas are retained.');
+      await refreshUsers();
+    }));
+    box.appendChild(form);
+  }
   async function refreshUsers() {
     const box = document.getElementById('admin-users');
-    const users = await api('/admin/users');
+    const [users, quota] = await Promise.all([api('/admin/users'), api('/admin/users/default-quota')]);
+    renderDefaultQuota(quota);
     const count = document.getElementById('admin-count-users');
     if (count) count.textContent = String(users.length);
     box.replaceChildren();
@@ -215,7 +244,7 @@
       const allowance = user.daily_api_limit === undefined ? 0.5 : user.daily_api_limit;
       const credit = Number(user.daily_api_credit || 0);
       const remaining = allowance === null ? '' : ` · $${Math.max(0,Number(allowance)+credit-Number(user.daily_api_spent || 0)).toFixed(2)} remaining today`;
-      row.appendChild(node('p', `Shared API allowance: ${allowance === null ? 'Unlimited' : `$${Number(allowance).toFixed(2)} / day`} · $${Number(user.daily_api_spent || 0).toFixed(4)} used or reserved today${credit ? ` · +$${credit.toFixed(2)} recharged today` : ''}${remaining}`, 'admin-help'));
+      row.appendChild(node('p', `Shared API allowance: ${allowance === null ? 'Unlimited' : `$${Number(allowance).toFixed(2)} / day`}${user.uses_default_quota ? ' (default)' : ''} · $${Number(user.daily_api_spent || 0).toFixed(4)} used or reserved today${credit ? ` · +$${credit.toFixed(2)} recharged today` : ''}${remaining}`, 'admin-help'));
       if (allowance !== null) row.appendChild(button('Recharge quota', () => {
         const form = node('div',undefined,'admin-editor');
         const amount = field(form,'Extra allowance for today (USD)','0.50','number');
@@ -256,7 +285,8 @@
             throw Error('Enter 0 or a positive USD amount, or select Unlimited.');
           }
           const data = Object.fromEntries(Object.entries(inputs).map(([key, input]) => [key, input.value]));
-          data.daily_api_limit = unlimited.checked ? null : Number(allowanceInput.value);
+          const nextAllowance = unlimited.checked ? null : Number(allowanceInput.value);
+          if (!user.uses_default_quota || nextAllowance !== allowance) data.daily_api_limit = nextAllowance;
           if (!access.disabled) data.admin_status = access.value || null;
           await api(`/admin/users/${user.id}`, 'PATCH', data);
           message('User changes saved.'); await refreshUsers();

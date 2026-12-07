@@ -26,7 +26,9 @@ def users():
     try:
         with conn, conn.cursor(cursor_factory=RealDictCursor) as cursor:
             cursor.execute("""SELECT u.id,first_name,last_name,email,role,country,admin_status,u.created_at,
-                COALESCE(u.daily_api_limit,'{\"usd\":0.5}'::jsonb) AS daily_api_limit,
+                COALESCE(u.daily_api_limit,(SELECT value FROM app_settings WHERE key='default_daily_api_limit'),
+                         '{\"usd\":0.5}'::jsonb) AS daily_api_limit,
+                u.daily_api_limit IS NULL AS uses_default_quota,
                 COALESCE(usage.amount,0) AS daily_api_spent,COALESCE(credits.amount,0) AS daily_api_credit
                 FROM users u
                 LEFT JOIN (SELECT user_id,SUM(amount) AS amount FROM api_usage
@@ -39,6 +41,36 @@ def users():
     finally:
         conn.close()
 
+
+
+def default_user_quota():
+    from api_budget import default_limit
+    conn = get_db_connection()
+    try:
+        with conn, conn.cursor() as cursor:
+            amount = default_limit(cursor)
+            return {'daily_api_limit': float(amount) if amount is not None else None}
+    finally:
+        conn.close()
+
+
+def set_default_user_quota(data, actor):
+    from api_budget import validate_limit
+    from model_settings import _write
+    if (not isinstance(data, dict) or set(data) != {'daily_api_limit', 'apply_to_all'}
+            or type(data['apply_to_all']) is not bool):
+        raise ValueError('Provide a default daily allowance and whether to apply it to all users.')
+    amount = validate_limit(data['daily_api_limit'])
+    conn = get_db_connection()
+    try:
+        with conn, conn.cursor() as cursor:
+            _write(cursor, 'default_daily_api_limit', {'usd': amount})
+            if data['apply_to_all']:
+                cursor.execute('UPDATE users SET daily_api_limit=NULL')
+            audit(cursor, actor, 'set_default_user_quota', 'users', data)
+    finally:
+        conn.close()
+    return {'daily_api_limit': amount}
 
 
 def recharge_quota(target, amount, actor):
