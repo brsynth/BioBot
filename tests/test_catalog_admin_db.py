@@ -925,10 +925,10 @@ class CatalogAdminTests(unittest.TestCase):
     def test_startup_skips_completed_discovery_but_resumes_pending_work(self):
         with self.connection() as conn, conn.cursor() as cursor:
             cursor.execute("UPDATE device_catalog_build SET status='complete',discovery_done=TRUE WHERE id=1")
-        with patch.object(self.catalog,'_submit') as submit, self.assertLogs(self.catalog._log,level='INFO') as logs:
+        with patch.object(self.catalog,'_submit') as submit, self.assertNoLogs(self.catalog._log,level='INFO'):
             self.start_catalog('test-key')
+            self.start_catalog('test-key')  # Page refreshes repeat this check.
         submit.assert_not_called()
-        self.assertIn('already complete',' '.join(logs.output))
         with self.connection() as conn, conn.cursor() as cursor:
             cursor.execute("INSERT INTO device_catalog_jobs(lookup_key,requested_name) VALUES('pendinghandler','Pending handler')")
         with patch.object(self.catalog,'_submit') as submit:
