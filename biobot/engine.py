@@ -345,7 +345,7 @@ def process_user_query(user_query, chat_history, model, api_key=None, export=Fal
                     failed_code_content = None
                     is_failed = False
                     detected_format = "text"
-                    sent_questions = False
+                    pending_questions = None
 
                     for raw_line in proc.stdout:
                         _check_stopped(stop_event)
@@ -357,9 +357,10 @@ def process_user_query(user_query, chat_history, model, api_key=None, export=Fal
                                 final_code_lines.append("\n")
                             continue
                         if trimmed.startswith(RAG_QUESTIONS_PREFIX):
-                            sent_questions = True
-                            # Structured questions from sufficiency check — pass through to frontend
-                            yield QUESTIONS_MARKER + trimmed[len(RAG_QUESTIONS_PREFIX):]
+                            # Finish the process before sending this terminal reply. Earlier
+                            # warnings, later status lines or a process failure must not be
+                            # appended to questionnaire JSON already sent to the browser.
+                            pending_questions = trimmed[len(RAG_QUESTIONS_PREFIX):]
                         elif trimmed.startswith(RAG_STEP_PREFIX):
                             yield RAG_STATUS_PREFIX + trimmed[len(RAG_STEP_PREFIX):]
                         elif trimmed.startswith(RAG_FORMAT_PREFIX):
@@ -387,6 +388,10 @@ def process_user_query(user_query, chat_history, model, api_key=None, export=Fal
                             raise RuntimeError("Protocol preparation timed out. Please retry your request.")
                         raise RuntimeError("Protocol generation failed. Please retry your request.")
 
+                    if pending_questions is not None:
+                        yield QUESTIONS_MARKER + pending_questions
+                        return
+
                     # Send format + content as a single yield
                     if is_failed and failed_code_content:
                         yield FORMAT_MARKER + detected_format + "\n" + FAILED_CODE_MARKER + failed_code_content
@@ -394,7 +399,7 @@ def process_user_query(user_query, chat_history, model, api_key=None, export=Fal
                         content = "".join(final_code_lines).strip()
                         if content:
                             yield FORMAT_MARKER + detected_format + "\n" + content
-                        elif not sent_questions:
+                        else:
                             raise RuntimeError("Protocol generation ended without an answer. Please retry your request.")
 
         return _rag_generator()

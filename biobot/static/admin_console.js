@@ -499,7 +499,7 @@
     } catch (error) {disableCatalogActions(false); message(error.message, true);}
   }
   sanitizeButton?.addEventListener('click', async () => {
-    if (!confirm('Sanitize the device catalog? This deletes incomplete automatic entries outside the discovery shortlist, confirmed non-robot entries and incomplete unrequested unverified entries, including their aliases, shared decks, hardware catalogs and cached profiles. Ready robots and explicit user requests outside the shortlist are retained. Saved protocols, chats and personal decks are preserved.')) return;
+    if (!confirm('Sanitize the device catalog? This deletes incomplete automatic entries outside the discovery shortlist, confirmed non-robot entries and incomplete unrequested unverified entries, including their aliases, shared decks, hardware catalogs and cached profiles. Ready robots, explicit user requests, and devices protected by pending or permitted integration requests are retained. Saved protocols, chats and personal decks are preserved.')) return;
     disableCatalogActions(true);
     try {
       const result = await api('/admin/devices/sanitize', 'POST', {});

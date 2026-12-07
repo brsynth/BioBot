@@ -726,13 +726,91 @@ class CatalogAdminTests(unittest.TestCase):
             self.assertEqual(cursor.fetchall(),[('makermodel7',)])
         self.assertEqual(self.admin.sanitize_device_database(1),0)
 
+    def check_integration_protected_cleanup(self, startup=False):
+        import handlers
+        statuses=['pending','reviewing','approved','integrated','not_verified','failed','declined']
+        keys=[]
+        profiles={}
+        with self.connection() as conn,conn.cursor() as cursor:
+            for index,status in enumerate(statuses):
+                key='allowed'+str(index);keys.append(key)
+                name='Integration Test '+key
+                profile={**copy.deepcopy(PROFILE),'name':name,'device_id':key,'is_liquid_handling_robot':False,
+                         'identity':{'manufacturer':'Integration Test','model':key,'variant':''}}
+                profiles[key]=profile
+                cursor.execute("""INSERT INTO device_catalog_jobs(lookup_key,requested_name,device_name,device_id,status,profile)
+                    VALUES(%s,%s,%s,%s,'excluded',%s)""",(key,name,name,key,json.dumps(profile)))
+                cursor.execute("""INSERT INTO device_integration_requests(user_id,device_key,device_name,reason,status,device_job,reviewed_by)
+                    VALUES(2,%s,%s,'Official documentation supplied for review',%s,%s,%s)""",
+                               (key,name,status,key,None if status=='pending' else 1))
+            cursor.execute("""INSERT INTO device_catalog_jobs(lookup_key,requested_name,device_name,device_id,canonical_key)
+                VALUES('allowedalias','Permitted legacy alias','Permitted legacy alias','allowed_old','allowed0')""")
+            cursor.execute("INSERT INTO device_catalog_aliases(alias_key,lookup_key) VALUES('permittedlegacyalias','allowed0')")
+            # This appeal was submitted under an alias before canonical linking was known.
+            cursor.execute("UPDATE device_integration_requests SET device_job=NULL,device_key='permittedlegacyalias',device_name='Permitted legacy alias' WHERE device_key='allowed0'")
+            for identifier,name in [('allowed0','Integration Test allowed0'),('allowed_old','Permitted legacy alias')]:
+                cursor.execute("INSERT INTO deck_templates(id,device_id,device_name,name,is_default,layout) VALUES(%s,%s,%s,'Protected shared deck',TRUE,%s)",
+                               (str(uuid.uuid4()),identifier,name,json.dumps(LAYOUT)))
+            cursor.execute("INSERT INTO deck_catalogs(platform_key,position_type,catalog) VALUES('integrationtestallowed0','labware','{}')")
+        profiles['allowed_old']={'name':'Permitted legacy alias','canonical_device_id':'allowed0'}
+        handlers._save_handlers(profiles)
+        with self.real_automatic_scope(),self.assertLogs(self.catalog._log,level='INFO') as captured:
+            if startup:
+                with self.connection() as conn,conn.cursor() as cursor:
+                    self.catalog.init_catalog_tables(cursor)
+            else:
+                self.assertEqual(self.admin.sanitize_device_database(1),1)
+        for key in keys[:-1]:
+            self.assertIsNotNone(self.catalog.find_device(key),key)
+        self.assertIsNone(self.catalog.find_device(keys[-1]))
+        self.assertIsNotNone(self.catalog.find_device('allowedalias'))
+        self.assertIsNotNone(self.catalog.find_device('Permitted legacy alias'))
+        self.assertIn('allowed0',handlers.load_handlers_config())
+        self.assertIn('allowed_old',handlers.load_handlers_config())
+        with self.connection() as conn,conn.cursor() as cursor:
+            cursor.execute("SELECT count(*) FROM deck_templates WHERE device_id IN ('allowed0','allowed_old')")
+            self.assertEqual(cursor.fetchone()[0],2)
+            cursor.execute("SELECT count(*) FROM deck_catalogs WHERE platform_key='integrationtestallowed0'")
+            self.assertEqual(cursor.fetchone()[0],1)
+        messages='\n'.join(captured.output)
+        self.assertIn('Sanitize started',messages)
+        self.assertIn('Sanitize preserving permitted integration',messages)
+        self.assertIn('Sanitize startup cleanup staged' if startup else 'Sanitize complete: removed 1',messages)
+        if not startup:
+            self.assertIn('Sanitize removed device: Integration Test allowed6',messages)
+
+    def test_sanitize_preserves_permitted_integrations_and_pending_appeals_with_assets(self):
+        self.check_integration_protected_cleanup()
+
+    def test_startup_preserves_permitted_integrations_and_pending_appeals_with_assets(self):
+        self.check_integration_protected_cleanup(startup=True)
+
+    def test_sanitize_logs_zero_removals_and_busy_deferral(self):
+        self.ready()
+        with self.assertLogs(self.catalog._log,level='INFO') as captured:
+            self.assertEqual(self.admin.sanitize_device_database(1),0)
+        self.assertTrue(any('Sanitize complete: removed 0' in line for line in captured.output))
+        conn=self.connection()
+        try:
+            with conn.cursor() as cursor:
+                cursor.execute("SELECT pg_advisory_lock(hashtextextended('catalog-bootstrap',0))")
+            with self.assertLogs(self.catalog._log,level='INFO') as captured:
+                with self.assertRaises(self.admin.Busy):
+                    self.admin.sanitize_device_database(1)
+            self.assertTrue(any('Sanitize deferred' in line for line in captured.output))
+            self.assertFalse(any('Sanitize complete' in line for line in captured.output))
+        finally:
+            conn.close()
+
     def test_sanitize_rolls_back_db_when_profile_cleanup_fails(self):
         rejected={**PROFILE, 'is_liquid_handling_robot':False}
         with self.connection() as conn,conn.cursor() as cursor:
             cursor.execute("INSERT INTO device_catalog_jobs(lookup_key,requested_name,device_id,profile) VALUES('mediajet','MEDIAJET','mediajet',%s)",(json.dumps(rejected),))
-        with patch('handlers.load_handlers_config',return_value={'mediajet':rejected}),patch('handlers._save_handlers',return_value=False):
+        with patch('handlers.load_handlers_config',return_value={'mediajet':rejected}),patch('handlers._save_handlers',return_value=False),self.assertLogs(self.catalog._log,level='INFO') as captured:
             with self.assertRaisesRegex(ValueError,'sanitization was cancelled'):
                 self.admin.sanitize_device_database(1)
+        self.assertTrue(any('Sanitize failed; cleanup cancelled' in line for line in captured.output))
+        self.assertFalse(any('Sanitize complete' in line for line in captured.output))
         self.assertIsNotNone(self.catalog.find_device('mediajet'))
 
     def test_sanitize_requires_admin_csrf_and_refuses_active_builds(self):
