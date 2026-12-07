@@ -1,6 +1,8 @@
 """Reject invalid structured protocols before an export job or API call starts."""
 import ast
 import json
+import io
+import contextlib
 from pathlib import Path
 import sys
 import threading
@@ -63,6 +65,44 @@ class ExportValidationTests(unittest.TestCase):
 
 
 class ExportReviewTests(unittest.TestCase):
+    def test_export_uses_the_current_workspace_instead_of_only_older_chat_details(self):
+        tree = ast.parse((ROOT / 'biobot/main_rag.py').read_text())
+        branch = next(node for node in tree.body if isinstance(node, ast.If)
+                      and isinstance(node.test, ast.Name) and node.test.id == 'export_mode')
+        protocol = {'device': 'Echo 525', 'parameters': {'water_nl': 300},
+                    'labware': [{'id': 'source', 'identifier': 'documented source plate', 'position': 'source'}],
+                    'liquids': [{'name': 'water', 'at': 'source:A5', 'volume_ul': 40}],
+                    'program': [{'transfer': {'from': 'source:A5', 'to': 'destination:E4..E8', 'volume': 0.3}}]}
+        env = {'export_mode': True, 'user_query': json.dumps(protocol), 'json': json,
+               'protocol_lang': types.SimpleNamespace(parse=lambda _: protocol), 'chat_history': [],
+               'consolidate_request': Mock(return_value='Older chat summary'), 'user_api_key': 'test-key'}
+        exec(compile(ast.Module(body=[branch], type_ignores=[]), '<export-context>', 'exec'), env)
+        self.assertIn(json.dumps(protocol, ensure_ascii=False), env['consolidated_query'])
+        self.assertIn('current protocol takes precedence', env['consolidated_query'])
+
+    def test_export_corrections_keep_the_documented_import_schema(self):
+        tree = ast.parse((ROOT / 'biobot/main_rag.py').read_text())
+        function = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == 'run_query_and_fix')
+        reference = 'Documented worklist schema: Source;Destination;Volume (nL).'
+        candidate = 'Source;Destination;Volume\nA5;E4;300\nA7;E4;425'
+        generate = Mock(side_effect=[candidate, candidate])
+        env = {'np': types.SimpleNamespace(array=lambda value: value), 'json': json,
+               'get_text_embedding_with_retry': Mock(return_value=[0]), 'log': Mock(),
+               'time': Mock(), 'run_gpt': generate, 'strip_code_fences': lambda text: text,
+               'validate_code': Mock(side_effect=[(False, 'Fix documented header mapping'), (True, 'PASS')]),
+               'export_mode': True}
+        index = Mock()
+        index.search.return_value = (None, types.SimpleNamespace(tolist=lambda: [[0]]))
+        exec(compile(ast.Module(body=[function], type_ignores=[]), '<export-generation>', 'exec'), env)
+        with contextlib.redirect_stdout(io.StringIO()):
+            result = env['run_query_and_fix']('Produce a CSV picklist', [reference], ['manual'], index,
+                                              {'name': 'Echo 525', 'output_type': 'CSV picklist'}, max_attempts=2)
+        self.assertEqual(result[0], candidate)
+        self.assertEqual(generate.call_count, 2)
+        for call in generate.call_args_list:
+            self.assertIn(reference, call.args[0])
+            self.assertIn('need not serialize an entire native application', call.args[0])
+
     def run_export(self,chunks):
         tree=ast.parse((ROOT/'biobot/app.py').read_text())
         function=next(node for node in tree.body if isinstance(node,ast.FunctionDef) and node.name=='_run_export')
@@ -100,3 +140,17 @@ class ExportReviewTests(unittest.TestCase):
             client.responses.create.return_value.output_text=reply
             result,_=env['validate_llm_review']('candidate',{'name':'Robot XYZ'},[],'Requested file')
             self.assertEqual(result,expected)
+
+    def test_file_reviewer_receives_the_retrieved_device_documentation(self):
+        tree = ast.parse((ROOT / 'biobot/main_rag.py').read_text())
+        function = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == 'validate_llm_review')
+        client = Mock(); client.with_options.return_value = client
+        client.responses.create.return_value.output_text = 'PASS'
+        env = {'get_openai_client': lambda _: client, 'user_api_key': 'test-key', 'model_for': lambda _: 'test-model'}
+        exec(compile(ast.Module(body=[function], type_ignores=[]), '<review>', 'exec'), env)
+        reference = 'Documented CSV import columns and units from the downloaded device manual.'
+        self.assertTrue(env['validate_llm_review']('Source;Destination;Volume\nA5;E4;300',
+                        {'name': 'Echo 525'}, [reference], 'Generate the requested picklist')[0])
+        sent = client.responses.create.call_args.kwargs['input']
+        self.assertIn(reference, sent[1]['content'])
+        self.assertIn('settings configured in the', sent[0]['content'])

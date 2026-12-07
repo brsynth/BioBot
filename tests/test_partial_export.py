@@ -76,3 +76,23 @@ class PartialExportTests(unittest.TestCase):
         candidate=self.candidate();candidate.update(format='json',code='{"device":"Test device","program":[]}')
         self.assertIsNone(self.generate(candidate)[0])
 
+    def test_partial_review_checks_external_plate_setup_without_demanding_an_application(self):
+        candidate = self.candidate()
+        candidate['setup'] = ['Select a documented compatible source plate and its fluid calibration in the device software.',
+                              'Verify the example liquid is supported before running.']
+        result, ask = self.generate(candidate)
+        self.assertIn('fluid calibration', result['warning'])
+        self.assertIn('Verify the example liquid', result['warning'])
+        prompt = ask.call_args_list[-1].args[0]
+        self.assertIn('Do not reject a documented file solely because labware definitions', prompt)
+        self.assertIn('physical compatibility checks must be explicit in the warning', prompt)
+
+    def test_rejected_partial_export_logs_the_actual_review_issues(self):
+        log = Mock()
+        ask = Mock(side_effect=[self.candidate(), {'usable': False, 'limitations_complete': False,
+                   'issues': ['Transfer volume unit is not supported.', 'Missing calibration precondition.']}])
+        self.assertIsNone(generate_partial_export({'program': []}, 'Device', 'Docs', ask, log))
+        reason = log.call_args.args[1].split('\n', 1)[0]
+        self.assertIn('Transfer volume unit is not supported.', reason)
+        self.assertIn('Missing calibration precondition.', reason)
+
