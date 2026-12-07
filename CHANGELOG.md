@@ -2,6 +2,19 @@
 
 <!-- version list -->
 
+## v1.8.0-rc.15 (2026-12-07)
+
+### Bug Fixes
+
+- Quiet completed discovery checks on page refresh
+  ([`2f40939`](https://github.com/brsynth/BioBot/commit/2f40939994f375eddc07ce55ca8bae9244fd5987))
+
+### Features
+
+- Configure default user quota with optional bulk application
+  ([`888c6ba`](https://github.com/brsynth/BioBot/commit/888c6bad2ff499042cd0b66ba7ed7947fcd1d543))
+
+
 ## v1.8.0-rc.14 (2026-12-07)
 
 ### Bug Fixes
