@@ -308,13 +308,21 @@ def update_device_database(actor, api_key, liquid_handlers_only=False, recheck_e
 def sanitize_device_database(actor=None, cursor=None, incomplete_only=False):
     """Sanitize robot scope and incomplete automatic entries; startup uses only the latter."""
     from handlers import load_handlers_config, _save_handlers
+    from device_integration_requests import cleanup_protection
+    from device_identity import normalize
+    from device_catalog import _log
     import uuid
     owned = cursor is None
     conn = get_db_connection() if owned else cursor.connection
     removed_profiles = {}
     registry_changed = False
+    mode='startup' if incomplete_only else 'manual'
+    removed_devices=[]
+    preserved_count=0
+    protected_count=0
+    _log.info('Sanitize started [mode=%s; actor=%s]',mode,actor if actor is not None else 'system')
     def perform(cursor):
-        nonlocal registry_changed
+        nonlocal registry_changed, preserved_count, protected_count
         for lock in ('catalog-reset', 'catalog-bootstrap', 'catalog-identity-registry'):
             cursor.execute('SELECT pg_try_advisory_xact_lock(hashtextextended(%s,0)) AS locked', (lock,))
             if not cursor.fetchone()['locked']:
@@ -322,10 +330,24 @@ def sanitize_device_database(actor=None, cursor=None, incomplete_only=False):
         profiles = load_handlers_config()
         cursor.execute('SELECT * FROM device_catalog_jobs WHERE canonical_key IS NULL FOR UPDATE')
         jobs = cursor.fetchall()
-        rejected = [row for row in jobs if incomplete_outside_shortlist(row)
+        protected_keys,protected_ids,protected_names=cleanup_protection(cursor)
+        protected_normalized={normalize(value) for value in protected_names}
+        def protected_asset(identifier,name='',profile=None):
+            profile=profile or {}
+            return (identifier in protected_ids or profile.get('canonical_device_id') in protected_ids
+                    or any(normalize(value) in protected_normalized for value in
+                           [identifier,name,profile.get('name'),*(profile.get('aliases') or [])] if value))
+        protected_count=sum(row['lookup_key'] in protected_keys for row in jobs)
+        rejected = [row for row in jobs if row['lookup_key'] not in protected_keys and (incomplete_outside_shortlist(row)
                     or (not incomplete_only and not is_liquid_handling_robot(_local_profile(row['device_id'], profiles, row['profile']))
                         and ((row['profile'] or {}).get('is_liquid_handling_robot') is False
-                             or (row['status']!='ready' and not row['on_demand'] and not row.get('review_context'))))]
+                             or (row['status']!='ready' and not row['on_demand'] and not row.get('review_context')))))]
+        preserved_count=len(jobs)-len(rejected)
+        _log.info('Sanitize inspected %s devices: %s removal candidates, %s preserved, %s protected by integration requests [mode=%s]',len(jobs),len(rejected),preserved_count,protected_count,mode)
+        for row in jobs:
+            if row['lookup_key'] in protected_keys:
+                _log.info('Sanitize preserving permitted integration: %s [job=%s]',row['device_name'] or row['requested_name'],row['lookup_key'])
+        removed_devices.extend((row['device_name'] or row['requested_name'],row['lookup_key']) for row in rejected)
         if incomplete_only and not rejected:
             return 0
         keys = [row['lookup_key'] for row in rejected]
@@ -354,6 +376,7 @@ def sanitize_device_database(actor=None, cursor=None, incomplete_only=False):
         orphan_ids = {row['device_id'] for row in cursor.fetchall()
                       if not incomplete_only
                       and row['device_id'] not in known_ids
+                      and not protected_asset(row['device_id'],row['device_name'])
                       and not is_liquid_handling_robot(_local_profile(row['device_id'], profiles))}
         # Startup removes shared database entries but keeps downloaded files for on-demand reuse.
         identifiers |= orphan_ids
@@ -362,6 +385,8 @@ def sanitize_device_database(actor=None, cursor=None, incomplete_only=False):
         retained_ids = {row['device_id'] for row in cursor.fetchall()}
         # Remove unsupported handler-only entries as well as aliases of rejected models.
         for identifier, profile in (profiles.items() if not incomplete_only else []):
+            if protected_asset(identifier,profile=profile):
+                continue
             canonical_id = profile.get('canonical_device_id')
             if (identifier in identifiers or canonical_id in identifiers
                     or (identifier not in retained_ids and canonical_id not in retained_ids
@@ -385,6 +410,7 @@ def sanitize_device_database(actor=None, cursor=None, incomplete_only=False):
         retained = [row for row in jobs if row['lookup_key'] not in keys]
         names = {name for row in retained for name in
                  [row['device_id'],row['device_name'],row['requested_name'],*((row['profile'] or {}).get('aliases') or [])] if name}
+        names.update(protected_names)
         names.update(name for identifier, profile in profiles.items() if identifier not in removed_profiles and identifier not in identifiers
                      for name in [identifier,profile.get('name'),*(profile.get('aliases') or [])] if name)
         platform_keys = {re.sub(r'[\s_-]', '', name.strip().casefold()) for name in names}
@@ -412,10 +438,22 @@ def sanitize_device_database(actor=None, cursor=None, incomplete_only=False):
         return len(rejected) + len(orphan_ids)
     try:
         if not owned:
-            return perform(cursor)
+            count=perform(cursor)
+            for name,key in removed_devices:
+                _log.info('Sanitize startup removal staged: %s [job=%s]',name,key)
+            _log.info('Sanitize startup cleanup staged: %s removals, %s preserved, %s protected integrations; awaiting startup commit',count,preserved_count,protected_count)
+            return count
         with conn, conn.cursor(cursor_factory=RealDictCursor) as transaction:
-            return perform(transaction)
-    except Exception:
+            count=perform(transaction)
+        for name,key in removed_devices:
+            _log.info('Sanitize removed device: %s [job=%s]',name,key)
+        _log.info('Sanitize complete: removed %s devices; preserved %s devices, including %s protected integrations',count,preserved_count,protected_count)
+        return count
+    except Exception as error:
+        if isinstance(error,Busy):
+            _log.warning('Sanitize deferred: %s [mode=%s]',error,mode)
+        else:
+            _log.exception('Sanitize failed; cleanup cancelled [mode=%s]',mode)
         if registry_changed:
             _save_handlers(removed_profiles)
         raise

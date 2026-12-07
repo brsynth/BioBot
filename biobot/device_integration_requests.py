@@ -141,3 +141,35 @@ def reopen(cursor, keys=None):
         review_note='Catalog cleanup removed the preparation job. Awaiting administrator review.'
         WHERE status='reviewing'""" + (" AND device_job=ANY(%s)" if keys is not None else ''),
                    (keys,) if keys is not None else ())
+
+
+def cleanup_protection(cursor):
+    """Keep open appeals and permitted integrations, including their canonical aliases."""
+    from device_identity import lookup, _names
+    cursor.execute("""SELECT device_job,device_key,device_name FROM device_integration_requests
+        WHERE status IN ('pending','reviewing','approved','integrated')
+           OR (reviewed_by IS NOT NULL AND status<>'declined')""")
+    requests = cursor.fetchall()
+    keys, identifiers, names = set(), set(), set()
+    for request in requests:
+        for value in (request['device_job'],request['device_key'],request['device_name']):
+            if not value:
+                continue
+            names.add(value)
+            row=lookup(cursor,value)
+            if row:
+                keys.add(row['lookup_key'])
+                if row.get('device_id'):
+                    identifiers.add(row['device_id'])
+                names.update(value for value in _names(row) if value)
+    if keys:
+        cursor.execute("""WITH RECURSIVE protected AS (
+            SELECT * FROM device_catalog_jobs WHERE lookup_key=ANY(%s)
+            UNION SELECT j.* FROM device_catalog_jobs j JOIN protected p ON j.canonical_key=p.lookup_key
+        ) SELECT * FROM protected""",(sorted(keys),))
+        for row in cursor.fetchall():
+            keys.add(row['lookup_key'])
+            if row.get('device_id'):
+                identifiers.add(row['device_id'])
+            names.update(value for value in _names(row) if value)
+    return keys,identifiers,names
