@@ -1245,15 +1245,38 @@ class CatalogAdminTests(unittest.TestCase):
         another['identity']={'manufacturer':'Maker','model':'Model70','variant':''}
         another['features']=['Liquid handling']
         self.profile.return_value=another
-        batches=[{'devices':[{'name':'Maker Model7 Robot','source':'https://manufacturer.example/manual'}]},
-                 {'devices':[{'name':'Maker Model70','source':'https://manufacturer.example/model70'}]},
+        batches=[{'devices':[{'name':'Maker Model7 Robot','source':'https://manufacturer.example/manual'},
+                              {'name':'Maker Model70','source':'https://manufacturer.example/model70'}]},
                  {'devices':[]}]
         with patch.object(self.catalog,'OpenAI'),patch.object(self.catalog,'_answer',side_effect=batches) as search:
             self.catalog._bootstrap('test-key')
-        self.assertEqual(search.call_count,3)
+        self.assertEqual(search.call_count,2)
         self.assertEqual(len(self.admin.devices()),2)
         self.assertEqual(self.geometry.call_count,2)
         self.assertIn('Maker Model7 Robot',search.call_args_list[0].args[2]['known_devices'])
+
+    def test_discovery_stops_after_first_round_containing_only_known_models(self):
+        key=self.ready()
+        self.profile.reset_mock()
+        with patch.object(self.catalog,'OpenAI'),patch.object(self.catalog,'_answer',side_effect=[
+            {'devices':[{'name':PROFILE['name'],'source':'https://manufacturer.example/manual'}],
+             'next_query':'another search'},AssertionError('No further search is needed')]) as search:
+            self.catalog._bootstrap('test-key')
+        search.assert_called_once()
+        self.profile.assert_not_called()
+        self.assertEqual(self.catalog.find_device(key)['status'],'ready')
+        state=self.catalog._read('SELECT status,discovery_done,rounds FROM device_catalog_build WHERE id=1',one=True)
+        self.assertEqual((state['status'],state['discovery_done'],state['rounds']),('complete',True,1))
+
+    def test_discovery_stops_after_first_round_with_only_outside_shortlist_candidates(self):
+        with self.real_automatic_scope(),patch.object(self.catalog,'OpenAI'),patch.object(self.catalog,'_answer',side_effect=[
+            {'devices':[{'name':'Agilent AssayMAP Bravo G5571AA','source':'https://manufacturer.example/manual'}]},
+            AssertionError('No further search is needed')]) as search:
+            self.catalog._bootstrap('test-key')
+        search.assert_called_once()
+        self.profile.assert_not_called()
+        self.assertIsNone(self.catalog.find_device('Agilent AssayMAP Bravo G5571AA'))
+        self.assertEqual(self.catalog.catalog_status()['status'],'complete')
 
     def test_equipment_categories_infer_from_capabilities_and_save_custom_corrections(self):
         key=self.ready()
