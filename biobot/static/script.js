@@ -538,7 +538,7 @@ function renderUserMessage(div, text, messageId) {
   });
   const regenerateBtn = document.createElement("button");
   regenerateBtn.className = "message-edit-btn";
-  regenerateBtn.title = "Regenerate response (replaces following messages)";
+  regenerateBtn.title = "Regenerate response (starts fresh without previous questionnaire answers)";
   regenerateBtn.setAttribute("aria-label", "Regenerate response");
   regenerateBtn.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M6.1 7a7 7 0 0 1 11.6-2L20 8M4 16l2.3 3A7 7 0 0 0 17.9 17"/></svg>';
   regenerateBtn.addEventListener("click", () => {
@@ -572,7 +572,9 @@ function appendChunkToBotMessage(div, chunk) {
     if (header < 0) break;
     const end = div._buffer.indexOf("```", header + 1);
     if (end < 0) break;
-    div.appendChild(buildDeckLink(div._buffer.slice(header + 1, end)));
+    const body = div._buffer.slice(header + 1, end);
+    if (div._buffer.slice(3, header).trim().toLowerCase() === 'text') div.appendChild(document.createTextNode(body));
+    else div.appendChild(buildDeckLink(body));
     div._buffer = div._buffer.slice(end + 3);
   }
 
@@ -682,6 +684,13 @@ function renderChatMessages(messages, target = chatHistoryElem) {
           } else {
             botDiv.innerHTML = escapeHtml(content).replace(/\n/g, "<br>");
           }
+        }
+        // Older code-only replies contain a hidden protocol reference. Keep an
+        // actual message visible when the conversation is opened again.
+        if (botDiv.querySelectorAll('.protocol-deck-link').length && !(botDiv.textContent || '').trim()) {
+          const confirmation = document.createElement('p');
+          confirmation.textContent = 'Your protocol is available in the workspace.';
+          botDiv.appendChild(confirmation);
         }
       }
     }
@@ -1123,6 +1132,7 @@ async function sendMessage(edit = {}) {
 
   let botDiv = null;
   let firstChunkReceived = false;
+  let hasReplyContent = false;
   let statusDiv = null;
   let isRagResponse = false;
   let finalRagCode = null;
@@ -1169,6 +1179,14 @@ async function sendMessage(edit = {}) {
     for await (const part of readChatReply(res.body)) {
       if (job.stopRequested) continue;
       if (part.type === "status") {
+        if (part.content.startsWith('__NOTICE__:')) {
+          const notice = JSON.parse(part.content.slice('__NOTICE__:'.length));
+          if (typeof notice === 'string' && notice.trim()) {
+            const note = addReply('', 'bot');
+            note.textContent = notice;
+          }
+          continue;
+        }
         if (part.content.startsWith("__FORMAT__:")) {
           replyFormat = part.content.slice("__FORMAT__:".length);
           continue;
@@ -1200,6 +1218,7 @@ async function sendMessage(edit = {}) {
         scrollToBottom();
         continue;
       }
+      if (part.content.trim()) hasReplyContent = true;
       if (!firstChunkReceived) {
         edit.questionnaireSummary?.querySelector(".summary-generating")?.remove();
         firstChunkReceived = true;
@@ -1224,8 +1243,9 @@ async function sendMessage(edit = {}) {
     }
 
     if (job.stopRequested) return;
-    if (!firstChunkReceived) throw new Error("No answer was received. Please retry your request.");
-    if (replyMode === "text" && botDiv._buffer && !botDiv._buffer.startsWith("```")) {
+    if (!firstChunkReceived || !hasReplyContent) throw new Error("No answer was received. Please retry your request.");
+    if (replyMode === "text" && botDiv._buffer) {
+      if (botDiv._buffer.startsWith('```')) throw new Error('The reply ended before the protocol was complete. Please retry your request.');
       botDiv.appendChild(document.createTextNode(botDiv._buffer));
       botDiv._buffer = "";
     }
@@ -1258,9 +1278,11 @@ async function sendMessage(edit = {}) {
       const deck = await window.parseDeckFromCode(finalRagCode, link);
       if (deck === false) throw new Error("The protocol was generated, but its deck could not be loaded. Use Retry in the workspace.");
     }
-    if (replyMode === "code" && job.status !== "error") {
+    if (finalRagCode && job.status !== "error") {
       const confirmation = document.createElement("p");
-      confirmation.textContent = "Your protocol, deck and playback are ready.";
+      confirmation.textContent = replyMode === 'code' ? "Your protocol, deck and playback are ready."
+        : 'Your protocol is available in the workspace.';
+      confirmation.setAttribute('role', 'status');
       botDiv.appendChild(confirmation);
     }
     await refreshChatList();
@@ -1270,13 +1292,13 @@ async function sendMessage(edit = {}) {
   } catch (err) {
     if (job.stopRequested) {job.status = 'stopped'; return;}
     job.status = 'error';
-    if (err.name === "AbortError") return;
     clearInterval(thinkingInterval);
     const thinkingElem = view.querySelector("#thinking-message");
     if (thinkingElem) thinkingElem.remove();
 
     const errorDiv = addReply("", "bot");
-    appendChunkToBotMessage(errorDiv, "Error: " + err.message);
+    const errorMessage = err.name === 'AbortError' ? 'The response was interrupted. Reopen this chat to check its result.' : err.message;
+    appendChunkToBotMessage(errorDiv, "Error: " + errorMessage);
     if (currentChatId === chatId) restorePendingChatPrompt(chatId);
     console.error(err);
   } finally {
@@ -1287,7 +1309,9 @@ async function sendMessage(edit = {}) {
     view.querySelector("#thinking-message")?.remove();
     if (job.status === "running") job.status = job.stopRequested ? 'stopped' : 'done';
     finishChatRequest();
+    window.refreshUserQuota?.();
     syncChatActivity();
+    if (currentChatId === chatId) scrollToBottom();
   }
 }
 

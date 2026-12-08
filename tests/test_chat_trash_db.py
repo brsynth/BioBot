@@ -1,5 +1,6 @@
 """Trash/restore integration checks; BIOBOT_TEST_DB=1 uses isolated temporary schemas."""
 import os
+import json
 from pathlib import Path
 import sys
 import unittest
@@ -74,6 +75,49 @@ class ChatTrashTests(unittest.TestCase):
         self.assertFalse(stop.is_set())
         with self.client.session_transaction() as session: session.clear()
         self.assertEqual(self.client.post('/chat/one/stop').status_code,403)
+
+    def regeneration_fixture(self):
+        import json
+        question = '__QUESTIONS__:' + json.dumps({'questions': [{'id': 'reservoir', 'question': 'Which reservoir?'}]})
+        answer = "[PROTOCOL_PARAMS]\nWhich reservoir? Don't know — choose a documented default."
+        with self.connection() as conn, conn.cursor() as cursor:
+            cursor.execute("UPDATE users SET api_key='test-placeholder' WHERE id=1")
+            cursor.execute("SELECT id FROM chat_history WHERE chat_id='one' AND role='user' ORDER BY id LIMIT 1")
+            original = cursor.fetchone()[0]
+            for role, content in [('assistant', question), ('user', answer), ('assistant', 'Previous failed response'),
+                                  ('user', 'An unrelated later request'), ('assistant', question),
+                                  ('user', '[PROTOCOL_PARAMS] A different reservoir for the unrelated request')]:
+                cursor.execute("INSERT INTO chat_history(chat_id,user_id,role,content) VALUES('one',1,%s,%s)",
+                               (role,self.server.encrypt_message(content)))
+        return original, answer
+
+    def test_regeneration_of_unchanged_prompt_discards_its_answers_and_later_requests(self):
+        original, answer = self.regeneration_fixture()
+        with patch.object(self.server,'decrypt_text',return_value='sk-test'), \
+             patch.object(self.server,'process_user_query',return_value=iter(['Regenerated from the original request.'])) as generate:
+            response = self.client.post('/chat/one/stream',json={'message':'Original request','message_id':original},buffered=True)
+        self.assertEqual(response.status_code,200)
+        self.assertNotIn('Using your saved questionnaire answers',response.get_data(as_text=True))
+        self.assertEqual(generate.call_args.args[0],'Original request')
+        contents = [message['content'] for message in generate.call_args.args[1]]
+        self.assertIn('Original request',contents)
+        self.assertNotIn(answer,contents)
+        self.assertFalse(any(content.startswith('[PROTOCOL_PARAMS]') or content.startswith('__QUESTIONS__:') for content in contents))
+        self.assertNotIn('An unrelated later request',contents)
+        self.assertNotIn('Previous failed response',contents)
+        saved = [message['content'] for message in self.client.get('/chat/one').json]
+        self.assertNotIn(answer,saved)
+        self.assertEqual(saved[-1],'Regenerated from the original request.')
+
+    def test_changing_the_prompt_discards_answers_to_the_previous_request(self):
+        original, answer = self.regeneration_fixture()
+        with patch.object(self.server,'decrypt_text',return_value='sk-test'), \
+             patch.object(self.server,'process_user_query',return_value=iter(['Response to changed request.'])) as generate:
+            response = self.client.post('/chat/one/stream',json={'message':'Different experimental request','message_id':original},buffered=True)
+        self.assertEqual(response.status_code,200)
+        self.assertEqual(generate.call_args.args[0],'Different experimental request')
+        self.assertNotIn(answer,[message['content'] for message in generate.call_args.args[1]])
+        self.assertNotIn(answer,[message['content'] for message in self.client.get('/chat/one').json])
 
     def setUp(self):
         sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'biobot'))
@@ -240,6 +284,26 @@ class ChatTrashTests(unittest.TestCase):
             messages = self.client.get('/chat/one').get_json()
             expected = content if output_format == 'text' else 'Your protocol, deck and playback are ready.\n\n```python\n' + content + '\n```'
             self.assertEqual(messages[-1]['content'], expected)
+
+    def test_feasibility_notice_is_visible_but_excluded_from_deck_input(self):
+        conn = self.connection()
+        with conn, conn.cursor() as cursor:
+            cursor.execute("UPDATE users SET api_key='test-placeholder' WHERE id=1")
+        conn.close()
+        notice = 'Protocol feasibility notice\nUsing a documented default.'
+        code = json.dumps({'device': 'Robot', 'program': []})
+        with patch.object(self.server, 'decrypt_text', return_value='sk-test'), \
+             patch.object(self.server, 'process_user_query', return_value=iter([
+                 '__RAG_STATUS__:__NOTICE__:' + json.dumps(notice), '__FORMAT__:json\n' + code])), \
+             patch.object(self.library, 'get_deck', return_value={}) as deck:
+            result = self.client.post('/chat/one/stream', json={'message': 'Generate a protocol'}, buffered=True)
+        self.assertEqual(json.loads(deck.call_args.args[0]), json.loads(code))
+        self.assertIn(b'__STATUS__:__NOTICE__:', result.data)
+        self.assertNotIn(b'reconnecting', result.data)
+        saved = self.client.get('/chat/one').json[-1]['content']
+        self.assertIn(notice, saved)
+        self.assertIn('Your protocol, deck and playback are ready.', saved)
+        self.assertIn('```json\n' + code + '\n```', saved)
 
     def test_feasibility_rejection_is_not_marked_as_a_completed_protocol(self):
         conn = self.connection()

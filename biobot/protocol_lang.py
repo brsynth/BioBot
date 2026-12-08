@@ -58,7 +58,12 @@ class ProtocolError(ValueError):
 def parse(text):
     """Return the protocol dict if text is a BioBot protocol, else None."""
     try:
-        protocol = json.loads(text) if isinstance(text, str) else text
+        if isinstance(text, str):
+            source = text.strip()
+            fenced = re.fullmatch(r'```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n?```', source, re.I)
+            protocol = json.loads(fenced[1] if fenced else source)
+        else:
+            protocol = text
     except ValueError:
         return None
     return protocol if isinstance(protocol, dict) and isinstance(protocol.get("program"), list) else None

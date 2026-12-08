@@ -15,14 +15,14 @@ function request(failure = false, packets = null, pauseAfterStatus = false) {
   const context = vm.createContext({
     document: { getElementById: id => id === 'user-input' ? { value: '', style: {} } : null,
       createTextNode: text => ({ textContent: text }),
-      createElement: () => ({ children: [], querySelector:()=>null, appendChild(node) {if (node.className === "rag-status") statuses.push(node);}, replaceChildren() { this.children = []; }, append(...children) { this.children.push(...children); }, remove() { this.removed = true; } }) },
+      createElement: () => ({ children: [], setAttribute(){}, querySelector:()=>null, appendChild(node) {if (node.className === "rag-status") statuses.push(node);}, replaceChildren() { this.children = []; }, append(...children) { this.children.push(...children); }, remove() { this.removed = true; } }) },
     chatJobs:jobs, syncChatActivity() {context.isTyping = jobs.get(context.currentChatId)?.status === 'running'; context.sendBtn.disabled = context.isTyping;},
     currentChatId: 'chat', isTyping: false, sendBtn: {}, window: {}, console: { error() {} },
     TextDecoder, AbortController, setTimeout() {}, clearInterval() {},
     chatHistoryElem: {childNodes:[], appendChild() {}},
     addMessage: () => ({ appendChild: node => displayed.push(node), querySelectorAll: () => displayed }),
     buildDeckLink: code => { blocks.push(code); return {}; }, detectFormat: () => 'python', renderUserMessage() {}, addThinkingMessage: () => 1,
-    scrollToBottom() {}, appendChunkToBotMessage() {}, selectChatListItem() {},
+    scrollToBottom() {}, appendChunkToBotMessage() {}, selectChatListItem() {}, pendingChatPrompt() {}, restorePendingChatPrompt() {},
     refreshChatList: () => new Promise(resolve => finishRefresh = resolve),
     fetch: async () => {
       if (failure) throw new Error('Network failed');

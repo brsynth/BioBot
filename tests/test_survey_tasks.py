@@ -43,7 +43,7 @@ class SurveyTaskTests(unittest.TestCase):
                 volumes = [int(value) for value in re.findall(r'(\d+) nL', text)]
                 self.assertEqual(len(volumes), 2)
                 self.assertTrue(all(100 <= value <= 500 and value % 25 == 0 for value in volumes))
-                self.assertIn('a physical run is not required', text)
+                self.assertIn('No external software or physical run is required.', text)
 
     def test_opentrons_uses_pipetting_and_fluent_uses_a_transfer_worklist(self):
         for device in ('Opentrons OT-2', 'Opentrons Flex', 'Tecan Fluent 780'):
@@ -63,3 +63,19 @@ class SurveyTaskTests(unittest.TestCase):
             self.assertEqual(self.tasks.choose_device(None), echo)
             with self.assertRaises(self.tasks.TaskUnavailable):
                 self.tasks.choose_device(None, kinds=('pipetting',))
+
+
+    def test_survey_tasks_direct_participants_to_generate_code_inside_biobot(self):
+        for device in self.tasks.SURVEY_DEVICES:
+            _, text = self.tasks.exercise(device)
+            self.assertIn('click "Generate code"', text)
+            self.assertNotIn('Check it in Cherry Pick', text)
+            self.assertNotIn('Use simulation if available', text)
+            self.assertEqual(self.tasks.task_instructions(text), text)
+
+    def test_existing_unfinished_task_instructions_keep_the_same_experiment(self):
+        original = 'Transfer 300 nL from A5 to E4. Check it in Cherry Pick if available; a physical run is not required.'
+        updated = self.tasks.task_instructions(original)
+        self.assertTrue(updated.startswith('Transfer 300 nL from A5 to E4.'))
+        self.assertIn('click "Generate code"', updated)
+        self.assertNotIn('Check it in Cherry Pick', updated)

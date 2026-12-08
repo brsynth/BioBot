@@ -52,6 +52,17 @@ document.getElementById("logout-btn").addEventListener("click", () => {
   const lastNameInput = document.getElementById("profile-last-name");
   const emailInput = document.getElementById("profile-email");
   const apiKeyInput = document.getElementById("api_key");
+  const personalQuota = document.getElementById('personal-quota-settings');
+  const quotaInput = document.getElementById('personal-quota-limit');
+  const quotaUnlimited = document.getElementById('personal-quota-unlimited');
+  function syncPersonalQuota() {
+    const active = !!apiKeyInput.value.trim();
+    personalQuota.hidden = !active;
+    quotaUnlimited.disabled = apiKeyInput.disabled || !active;
+    quotaInput.disabled = quotaUnlimited.disabled || quotaUnlimited.checked;
+  }
+  apiKeyInput.addEventListener('input', syncPersonalQuota);
+  quotaUnlimited.addEventListener('change', syncPersonalQuota);
   const countryInput = document.getElementById("profile-country");
   const editBtn = document.getElementById("edit-profile");
   const saveBtn = document.getElementById("save-profile");
@@ -82,9 +93,12 @@ document.getElementById("logout-btn").addEventListener("click", () => {
       lastNameInput.value = data.last_name;
       emailInput.value = data.email;
       apiKeyInput.value = data.api_key || "";
+      quotaUnlimited.checked = data.personal_daily_api_limit == null;
+      quotaInput.value = data.personal_daily_api_limit == null ? '' : String(data.personal_daily_api_limit);
       countryInput.value = data.country;
 
       [firstNameInput, lastNameInput, emailInput, countryInput, apiKeyInput].forEach(i => i.disabled = true);
+      syncPersonalQuota();
       saveBtn.classList.add("hidden");
       editBtn.classList.remove("hidden");
     } catch (err) {
@@ -94,6 +108,7 @@ document.getElementById("logout-btn").addEventListener("click", () => {
 
   editBtn.addEventListener("click", () => {
     [firstNameInput, lastNameInput, emailInput, countryInput, apiKeyInput].forEach(i => i.disabled = false);
+    syncPersonalQuota();
     editBtn.classList.add("hidden");
     saveBtn.classList.remove("hidden");
   });
@@ -106,7 +121,12 @@ document.getElementById("logout-btn").addEventListener("click", () => {
       country: countryInput.value,
       api_key: apiKeyInput.value || ""
     };
-    localStorage.setItem("userApiKey", payload.api_key);
+    if (payload.api_key.trim()) {
+      if (!quotaUnlimited.checked && (!quotaInput.value.trim() || !Number.isFinite(Number(quotaInput.value)) || Number(quotaInput.value) < 0 || !quotaInput.reportValidity())) {
+        alert('Enter 0 or a positive daily USD quota, or select Unlimited.'); return;
+      }
+      payload.personal_daily_api_limit = quotaUnlimited.checked ? null : Number(quotaInput.value);
+    }
 
     try {
       const res = await fetch("/user/profile", {
@@ -117,8 +137,10 @@ document.getElementById("logout-btn").addEventListener("click", () => {
 
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Update failed");
+      localStorage.setItem("userApiKey", payload.api_key);
 
       syncAccountName(payload);
+      window.refreshUserQuota?.();
       showNotification("Your profile has been updated!");
       modal.classList.add("hidden");
     } catch (err) {

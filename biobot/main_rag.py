@@ -75,9 +75,11 @@ def get_openai_client(api_key):
 
 
 def consolidate_request(query, history, api_key):
+    from protocol_setup import request_history
+    from workspace_context import DELEGATED_SETUP_GUIDANCE
     client = get_openai_client(api_key)
 
-    recent = [m for m in history if m["role"] != "system"][-8:]
+    recent = request_history(history)
     conversation = "\n".join(
         f"{'User' if m['role'] == 'user' else 'Assistant'}: {m['content']}"
         for m in recent
@@ -96,7 +98,7 @@ Do not turn schematic loading coordinates or routine choices delegated to the mo
 Preserve "Don't know" answers as delegated choices, not supplied facts. Distinguish justified defaults from unresolved essential facts, retain actual values and units, and require adopted defaults to be stated explicitly in the output.
 
 Note that the request will be sent to an LLM. Restructure it and write it in natural langage in 3th person (the user wants to...) describing what the user wants to do, as if he had provided everything upfront.
-Return ONLY the consolidated request. No preamble, no explanation."""
+Return ONLY the consolidated request. No preamble, no explanation.""" + '\n' + DELEGATED_SETUP_GUIDANCE
             },
             {
                 "role": "user",
@@ -113,7 +115,8 @@ def get_text_embedding_with_retry(text, retries=5, delay=2):
 
 
 # ----------- COMPLETION -------------
-def run_gpt(user_message, model=None):
+def run_gpt(user_message, model=None, web_search=False):
+    from workspace_context import DELEGATED_SETUP_GUIDANCE
     model = model or model_for("main")
     client = get_openai_client(user_api_key)
     messages = [
@@ -126,9 +129,17 @@ def run_gpt(user_message, model=None):
             "content": user_message
         }
     ]
+    options = {}
+    if web_search:
+        options['tools'] = [{'type': 'web_search'}]
+        messages[0]['content'] += (' Search official manufacturer documentation to resolve missing compatibility, labware, adapter or operating-limit information before reporting a documentation gap. '
+                                   'Verify compatibility for the exact device. Respect hardware the user confirms is fixed, and state any adopted defaults or remapped source arrangement explicitly. '
+                                   'Only use documented defaults for choices the user delegated. If a necessary fact cannot be verified, explain the specific evidence gap.')
+        messages[0]['content'] += '\n' + DELEGATED_SETUP_GUIDANCE
     response = client.responses.create(
         model=model,
-        input=messages
+        input=messages,
+        **options
     )
     return response.output_text
 
@@ -430,10 +441,16 @@ def deck_positions(history):
     return None
 
 
-def design_protocol(question, chunks, index, handler_config, max_attempts=3, positions=None):
+def design_protocol(question, chunks, index, handler_config, max_attempts=3, positions=None, history=None, user_query=None):
     """Write the request in the BioBot language, grounded in the device documentation.
     Returns (protocol text, problems): problems is empty when it expands cleanly and
     reaches the end state expected from the request."""
+    from protocol_setup import followup_questions, clarification_state, design_blocker, delegated_choices
+    from workspace_context import DELEGATED_SETUP_GUIDANCE
+    history = history or []
+    user_query = user_query if user_query is not None else question
+    delegated = delegated_choices(user_query, history)
+    recovered_default = False
     print("STEP:Checking available resources...", flush=True)
     # The request's context, plus the device's limits (volume range and resolution, well capacity, dead volume).
     limits = f"{handler_config['name']} specifications, limits, requirements and compatible labware"
@@ -445,20 +462,41 @@ def design_protocol(question, chunks, index, handler_config, max_attempts=3, pos
               + WORKSPACE_GUIDANCE + '\n' + QUESTION_SCHEMA + '\n'
               + (f"\nThe deck's positions are exactly: {json.dumps(positions)}. Labware must use these ids.\n" if positions else "")
               + f"\nRequest: {question}")
+    if delegated:
+        prompt += '\nThe user delegated unknown implementation choices. Apply this latest permission to earlier example hardware descriptions:\n' + DELEGATED_SETUP_GUIDANCE
     expected, text, problems = None, "", []
     for attempt in range(1, max_attempts + 1):
         print("STEP:Preparing and checking your protocol..." if attempt == 1 else "STEP:Correcting issues found during protocol checks...", flush=True)
         log(f"PROTOCOL ATTEMPT {attempt}")
+        non_protocol_reply = True
         try:
-            text = strip_code_fences(run_gpt(prompt))
+            text = strip_code_fences(run_gpt(prompt, web_search=True))
+            log(f'PROTOCOL ATTEMPT {attempt} — DRAFT', text)
             protocol = json.loads(text)
+            blocker = design_blocker(protocol)
+            if blocker:
+                if delegated and not recovered_default and attempt < max_attempts:
+                    recovered_default = True
+                    log(f'PROTOCOL ATTEMPT {attempt} — DEFAULT RECOVERY', blocker)
+                    prompt += ('\nThe previous attempt stopped at an unverified example hardware arrangement: ' + blocker
+                               + '\nThe user answered Don\'t know and delegated this choice. Search manufacturer documentation for a compatible standard alternative, including a different source-container arrangement if necessary. '
+                                 'Keep all liquid quantities and requested destination operations. State the adopted default and remap source locations explicitly. '
+                                 'Do not require the user to confirm a routine alternative. Return the executable protocol if a documented alternative is available.\n'
+                               + DELEGATED_SETUP_GUIDANCE)
+                    continue
+                log(f'PROTOCOL ATTEMPT {attempt} — BLOCKED', blocker)
+                return '', [blocker]
             clarification = setup_questions(protocol)
             if clarification:
+                clarification = followup_questions(clarification, user_query, history)
+                if clarification is None:
+                    raise ValueError('The questionnaire was already completed. Preserve its supplied answers and delegated choices; use documented defaults and return an executable protocol instead of another questionnaire.')
                 raise SetupClarification(clarification)
             if os.environ.get("BIOBOT_DEVICE") and isinstance(protocol, dict):
                 protocol["device"] = os.environ["BIOBOT_DEVICE"]  # the chat's locked device
             if not isinstance(protocol, dict):
                 raise ValueError("A protocol must be a JSON object.")
+            non_protocol_reply = not isinstance(protocol.get('program'), list)
             declared = protocol.setdefault("constraints", [])
             if not isinstance(declared, list):
                 raise ValueError("Protocol constraints must be a list.")
@@ -472,10 +510,11 @@ def design_protocol(question, chunks, index, handler_config, max_attempts=3, pos
             problems = protocol_lang.end_state_mismatches(protocol, expected)
         except ValueError as error:  # invalid JSON or a ProtocolError
             problems = [str(error)]
+        log(f'PROTOCOL ATTEMPT {attempt} — CHECK', '\n'.join(problems) if problems else 'PASS')
         if not problems:
             return json.dumps(protocol, indent=2, ensure_ascii=False), []
         prompt += f"\n\nYour previous protocol:\n{text}\nfails these checks:\n- " + "\n- ".join(problems) + "\nReturn the corrected protocol."
-    if is_setup_problem(problems):
+    if is_setup_problem(problems) and clarification_state(user_query, history)[0] < 2:
         try:
             clarification = setup_questions(_json_answer(
                 f'{prompt}\n\nThe remaining setup problems are: {json.dumps(problems)}. '
@@ -483,13 +522,16 @@ def design_protocol(question, chunks, index, handler_config, max_attempts=3, pos
                 'to complete this request. Do not return an empty or failed protocol.'))
         except (ValueError, TypeError):
             clarification = None
-        if not clarification:
+        if not clarification and not clarification_state(user_query, history)[0]:
             clarification = {'message': 'I need one detail to finish setting up the requested experiment.',
                              'questions': [{'id': 'available_sample_holders',
                                             'question': 'Which sample holders are available for the source and destination?',
                                             'type': 'single', 'options': [], 'allow_other': True}], 'constraints': []}
-        raise SetupClarification(clarification)
-    return text, problems
+        if clarification:
+            clarification = followup_questions(clarification, user_query, history)
+            if clarification:
+                raise SetupClarification(clarification)
+    return '' if non_protocol_reply else text, problems
 
 
 def read_back_difference(code, handler_config, protocol):
@@ -523,16 +565,17 @@ if not os.environ.get("BIOBOT_SKIP_SUFFICIENT_CHECK"):
 # 2. Consolidate the request
 if export_mode:
     # Same path as before the simulator: the chat's request and questionnaire answers, enriched with what the
-    # user changed in the simulator (parameters, deck), written in plain words. No BioBot code is given.
-    current = protocol_lang.parse(user_query) or {}
+    # user changed in the simulator. Preserve both structured and legacy source files.
+    current = protocol_lang.parse(user_query)
+    workspace = current if current is not None else {}
     chat_only = [m for m in chat_history if not (m.get("role") == "assistant" and '"program"' in m.get("content", ""))]
     deck = "; ".join(f"{lab.get('name') or lab.get('identifier')} ({lab.get('identifier')}) at position {lab.get('position')}"
-                     for lab in current.get("labware", []) if isinstance(lab, dict))
+                     for lab in workspace.get("labware", []) if isinstance(lab, dict))
     tools = "; ".join(" ".join(str(x) for x in (i.get("model"), f"on mount {i.get('mount')}" if i.get("mount") else "") if x)
-                      for i in current.get("instruments", []) if isinstance(i, dict))
+                      for i in workspace.get("instruments", []) if isinstance(i, dict))
     latest = "Write the device script for this experiment."
-    if current.get("parameters"):
-        latest += f" In the simulator the user has since set these values, which override any earlier ones: {json.dumps(current['parameters'])}."
+    if workspace.get("parameters"):
+        latest += f" In the simulator the user has since set these values, which override any earlier ones: {json.dumps(workspace['parameters'])}."
     if deck:
         latest += f" The deck is now set up as follows: {deck}."
     if tools:
@@ -540,8 +583,9 @@ if export_mode:
     consolidated_query = consolidate_request(latest, chat_only, user_api_key)
     # The current workspace, including visual edits, is authoritative. A prose
     # consolidation of older chat messages must not replace its actual operations.
-    consolidated_query += ("\n\nAuthoritative current BioBot protocol (input to translate, not the output file):\n"
-                           + json.dumps(current, ensure_ascii=False)
+    source_label = 'BioBot protocol' if current is not None else 'protocol source text'
+    consolidated_query += (f"\n\nAuthoritative current {source_label} (input to translate, not the output file):\n"
+                           + (json.dumps(current, ensure_ascii=False) if current is not None else user_query)
                            + "\nPreserve its operations, quantities, units, labware and liquids. "
                              "If it conflicts with earlier chat messages, this current protocol takes precedence.")
     feasibility_result = None
@@ -561,10 +605,10 @@ if feasibility_result is not None:
         # Protocol is NOT feasible — tell user and stop
         print("FAILED_CODE:" + format_feasibility_response(feasibility_result), flush=True)
         sys.exit(0)
-    else:
-        # Feasible with warnings — print them inline and continue
+    elif feasibility_result.get('issues'):
+        # Notices are metadata, never part of the JSON protocol sent to playback.
         warnings_msg = format_feasibility_response(feasibility_result)
-        print(warnings_msg, flush=True)
+        print('STEP:__NOTICE__:' + json.dumps(warnings_msg, ensure_ascii=False), flush=True)
 
 # 3. Detect which handler the user needs
 # The chat's device is locked once picked: documentation and code target it, not a device guessed from the text.
@@ -598,7 +642,7 @@ if index is None or not chunks:
 log("RUN", f"mode: {'export' if export_mode else 'chat'}\nuser query:\n{user_query}\n\nconsolidated query:\n{consolidated_query}")
 if not export_mode:
     try:
-        protocol, problems = design_protocol(consolidated_query, chunks, index, handler_config, positions=deck_positions(chat_history))
+        protocol, problems = design_protocol(consolidated_query, chunks, index, handler_config, positions=deck_positions(chat_history), history=chat_history, user_query=user_query)
     except SetupClarification as clarification:
         print('QUESTIONS:' + json.dumps(clarification.questions), flush=True)
         sys.exit(0)
@@ -620,6 +664,7 @@ consolidated_query += (f"\n\nWrite the output in the {handler_config['name']}'s 
 # Export read-back checks liquid movements and general instrument operations.
 # A validated script is kept even if the read-back still differs; the difference is reported as a warning.
 source_protocol = protocol_lang.parse(user_query)
+source_artifact = source_protocol if source_protocol is not None else user_query
 difference = None
 partial = None
 partial_errors = []
@@ -631,7 +676,7 @@ for attempt in range(2):
         break
     if attempt == 0:
         consolidated_query += f"\n\nA previous script did not reproduce the protocol: {difference}."
-if not final_code and source_protocol:
+if not final_code and source_artifact:
     print('STEP:Preparing a supported partial export...',flush=True)
     from partial_export import generate_partial_export
     def fetch_source_text(url):
@@ -653,7 +698,7 @@ if not final_code and source_protocol:
         if title == 'PARTIAL EXPORT REJECTED':
             partial_errors.append(body.split('\n', 1)[0])
     try:
-        partial = generate_partial_export(source_protocol,handler_config['name'],
+        partial = generate_partial_export(source_artifact,handler_config['name'],
             '\n\n'.join(sources_used),ask_partial_json,log_partial_export,fetch_source_text)
     except (ValueError,TypeError,KeyError) as error:
         partial_errors.append(str(error))

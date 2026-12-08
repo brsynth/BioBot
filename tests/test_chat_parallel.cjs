@@ -352,3 +352,52 @@ test('a pending prompt is isolated by chat and user and ignores late chat restor
   w.ctx.restorePendingChatPrompt('a');
   assert.equal(w.ctx.document.getElementById('user-input').value, '');
 });
+
+test('a fenced code-only reply ends with visible confirmation after opening the workspace',async()=>{
+  const w=setup();
+  vm.runInContext(source.slice(source.indexOf('function appendChunkToBotMessage('),source.indexOf('function renderChatMessages(')),w.ctx);
+  const scrolls=[];
+  w.ctx.scrollToBottom=()=>scrolls.push(w.jobs.get('a')?.view.children.flatMap(node=>node.children).map(node=>node.textContent));
+  const pending=w.ctx.sendMessage({message:'Prepare my protocol'});await tick();
+  w.streams.get('a')('```json\n{"device":"Robot XYZ","program":[]}\n```');await pending;
+  const view=w.jobs.get('a').view;
+  assert.equal(w.jobs.get('a').status,'done');assert.equal(w.decks.length,1);
+  const messages=view.children.flatMap(node=>node.children);
+  assert.ok(messages.some(node=>node.textContent==='Your protocol is available in the workspace.'));
+  assert.ok(scrolls.at(-1).includes('Your protocol is available in the workspace.'));
+});
+
+test('feasibility notices remain visible without entering the protocol artifact',async()=>{
+  const w=setup();
+  const pending=w.ctx.sendMessage({message:'Prepare my protocol'});await tick();
+  const notice='Protocol feasibility notice\nUsing a documented default.';
+  const code='{"device":"Robot XYZ","program":[]}';
+  w.streams.get('a')('__STATUS__:__NOTICE__:'+JSON.stringify(notice)+'\n__STATUS__:__FORMAT__:json\n'+code);
+  await pending;
+  assert.equal(w.jobs.get('a').status,'done');
+  assert.equal(w.decks.length,1);
+  assert.equal(w.decks[0].code,code);
+  assert.ok(w.jobs.get('a').view.children.some(node=>node.textContent===notice));
+});
+
+test('reopened code-only history has a visible final message',()=>{
+  const w=setup();
+  w.ctx.renderChatMessages([{role:'assistant',content:'```json\n{\n"device":"Robot XYZ",\n"program":[]\n}\n```'}]);
+  assert.ok(w.history.children.flatMap(node=>node.children).some(node=>node.textContent==='Your protocol is available in the workspace.'));
+});
+
+test('an incomplete code block finishes with an error instead of an empty reply',async()=>{
+  const w=setup();
+  vm.runInContext(source.slice(source.indexOf('function appendChunkToBotMessage('),source.indexOf('function renderChatMessages(')),w.ctx);
+  const pending=w.ctx.sendMessage({message:'Prepare my protocol'});await tick();
+  w.streams.get('a')('```json\n{"program":');await pending;
+  assert.equal(w.jobs.get('a').status,'error');assert.equal(w.decks.length,0);
+  assert.match(w.jobs.get('a').view.children.at(-1).children.map(node=>node.textContent).join(''),/before the protocol was complete/);
+});
+
+test('a disconnected reply ends with guidance instead of silently clearing progress',async()=>{
+  const w=setup();const pending=w.ctx.sendMessage({message:'Prepare my protocol'});await tick();
+  w.jobs.get('a').controller.abort();await pending;
+  assert.equal(w.jobs.get('a').status,'error');
+  assert.match(w.jobs.get('a').view.children.at(-1).textContent,/interrupted.*Reopen this chat/);
+});

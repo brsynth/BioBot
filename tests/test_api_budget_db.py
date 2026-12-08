@@ -127,6 +127,131 @@ class ApiBudgetTests(unittest.TestCase):
         self.assertEqual(self.client.get(url).status_code, 403)
         self.assertEqual(self.client.patch(url, json=body, headers=self.headers).status_code, 403)
 
+    def test_user_quota_includes_reservations_recharges_and_only_the_signed_in_user(self):
+        url = '/user/quota'
+        self.assertEqual(self.client.get(url).json['remaining'], 0.5)
+        self.reserve()
+        self.admin.recharge_quota(1, 0.25, 1)
+        response = self.client.get(url)
+        self.assertEqual(response.headers['Cache-Control'], 'no-store')
+        status = response.json
+        self.assertEqual(status['spent'], float(self.total()))
+        self.assertEqual(status['credit'], 0.25)
+        self.assertAlmostEqual(status['remaining'], 0.75 - float(self.total()))
+        from datetime import datetime
+        reset = datetime.fromisoformat(status['resets_at'])
+        self.assertEqual((reset.hour, reset.minute, reset.utcoffset().total_seconds()), (0, 0, 0))
+        self.login(2)
+        self.assertEqual(self.client.get(url + '?user_id=1').json['remaining'], 0.5)
+        self.assertEqual(self.client.get(url).json['spent'], 0)
+        self.login(None)
+        self.assertEqual(self.client.get(url).status_code, 403)
+
+    def test_user_quota_uses_current_default_and_reports_exhausted_unlimited_and_personal_keys(self):
+        url = '/user/quota'
+        self.admin.set_default_user_quota({'daily_api_limit': 0, 'apply_to_all': False}, 1)
+        self.assertEqual(self.client.get(url).json['remaining'], 0)
+        self.set_limit(None)
+        self.assertIsNone(self.client.get(url).json['remaining'])
+        self.set_limit(0.5)
+        with self.connection() as conn, conn.cursor() as cursor:
+            cursor.execute("UPDATE users SET api_key='sk-personal-test-key' WHERE id=1")
+        response = self.client.get(url)
+        self.assertTrue(response.json['personal_key'])
+        self.assertNotIn('sk-personal-test-key', response.get_data(as_text=True))
+        with self.connection() as conn, conn.cursor() as cursor:
+            cursor.execute("UPDATE users SET api_key='test-only' WHERE id=1")
+        self.assertFalse(self.client.get(url).json['personal_key'])
+
+    def test_user_quota_excludes_previous_day_usage_and_extra_credit(self):
+        self.reserve()
+        self.admin.recharge_quota(1, 0.25, 1)
+        with self.connection() as conn, conn.cursor() as cursor:
+            cursor.execute('UPDATE api_usage SET day=day-1')
+            cursor.execute('UPDATE api_quota_recharges SET day=day-1')
+        status = self.client.get('/user/quota').json
+        self.assertEqual((status['remaining'], status['spent'], status['credit']), (0.5, 0, 0))
+
+    def personal_profile(self, limit, key='sk-personal-test-key'):
+        return self.client.post('/user/profile', json={'first_name': 'Test', 'last_name': 'User',
+            'email': 'admin@example.test', 'country': 'France', 'api_key': key,
+            'personal_daily_api_limit': limit})
+
+    def test_personal_quota_is_owned_by_the_user_validated_and_separate_from_admin_defaults(self):
+        self.assertEqual(self.personal_profile(0.25).status_code, 200)
+        self.assertEqual(self.client.get('/user/profile').json['personal_daily_api_limit'], 0.25)
+        self.assertEqual(self.client.get('/user/quota').json['remaining'], 0.25)
+        self.admin.set_default_user_quota({'daily_api_limit': 0, 'apply_to_all': True}, 1)
+        self.assertEqual(self.client.get('/user/quota').json['remaining'], 0.25)
+        for value in (-1, 'NaN', 'Infinity', True, '', 0.0000001, 1000001):
+            self.assertEqual(self.personal_profile(value).status_code, 400)
+        self.assertEqual(self.personal_profile(1, key='').status_code, 400)
+        self.assertEqual(self.personal_profile(1, key='test-only').status_code, 400)
+        self.assertEqual(self.client.get('/user/profile').json['personal_daily_api_limit'], 0.25)
+        self.assertEqual(self.client.get('/admin/users').json[0]['daily_api_limit'], 0)
+        self.login(2)
+        self.assertIsNone(self.client.get('/user/profile').json['personal_daily_api_limit'])
+        self.login(None)
+        self.assertEqual(self.personal_profile(1).status_code, 403)
+
+    def test_personal_zero_blocks_provider_then_unlimited_and_finite_quotas_work(self):
+        self.personal_profile(0)
+        client = Mock(); client.with_options.return_value = client
+        client.responses.create.return_value = NS(usage=NS(input_tokens=1000, output_tokens=500), output=[])
+        constructor = self.budget.metered_openai(Mock(return_value=client))
+        token = self.budget.set_user(1)
+        try:
+            with self.assertRaisesRegex(self.budget.BudgetError, 'personal daily quota'):
+                constructor(api_key='sk-personal-test-key').responses.create(model='test-model', input='hello')
+            client.responses.create.assert_not_called()
+            self.personal_profile(0.1)
+            self.admin.recharge_quota(1, 0.75, 1)
+            constructor(api_key='sk-personal-test-key').with_options(timeout=10).responses.create(model='test-model', input='hello')
+            personal = self.client.get('/user/quota').json
+            self.assertAlmostEqual(personal['spent'], 0.007)
+            self.assertAlmostEqual(personal['remaining'], 0.093)
+            self.assertEqual(personal['credit'], 0)
+            self.assertEqual(self.client.get('/admin/users').json[0]['daily_api_spent'], 0)
+            self.assertEqual(self.client.get('/admin/users').json[0]['daily_api_credit'], 0.75)
+            self.personal_profile(None)
+            self.assertIsNone(self.client.get('/user/quota').json['remaining'])
+            constructor(api_key='sk-personal-test-key').responses.create(model='test-model', input='hello')
+        finally:
+            self.budget.reset_user(token)
+
+    def test_personal_quota_survives_subprocess_api_key_environment_and_cannot_use_shared_credit(self):
+        self.personal_profile(0)
+        self.admin.recharge_quota(1, 10, 1)
+        token = self.budget.set_user(1)
+        env = {}
+        try:
+            self.budget.subprocess_context(env, 'sk-personal-test-key')
+        finally:
+            self.budget.reset_user(token)
+        self.assertEqual(env['BIOBOT_USAGE_PERSONAL'], '1')
+        client = Mock();client.with_options.return_value = client
+        with patch.dict(os.environ, env), patch.object(self.config, 'get_api_key', return_value='sk-personal-test-key'):
+            constructor = self.budget.metered_openai(Mock(return_value=client))
+            with self.assertRaisesRegex(self.budget.BudgetError, 'personal daily quota'):
+                constructor(api_key='sk-personal-test-key').responses.create(model='test-model', input='hello')
+        client.responses.create.assert_not_called()
+
+    def test_personal_usage_does_not_spend_shared_quota_and_key_switch_keeps_separate_totals(self):
+        self.personal_profile(1)
+        reservation = self.budget._reserve(1, 'test-model', {'input': 'hello', 'max_output_tokens': 40000}, False, personal=True)
+        self.assertIsNotNone(reservation)
+        self.assertLess(self.client.get('/user/quota').json['remaining'], 1)
+        with self.connection() as conn, conn.cursor() as cursor:
+            cursor.execute("UPDATE users SET api_key='' WHERE id=1")
+        shared = self.client.get('/user/quota').json
+        self.assertFalse(shared['personal_key'])
+        self.assertEqual((shared['remaining'], shared['spent']), (0.5, 0))
+        self.assertIsNotNone(self.reserve())
+        self.personal_profile(1)
+        personal = self.client.get('/user/quota').json
+        self.assertTrue(personal['personal_key'])
+        self.assertGreater(personal['remaining'], 0.5)
+
     def test_new_device_and_documentation_setup_bypass_zero_daily_allowance(self):
         import documentation_index as docs
         self.set_limit(0)
@@ -277,13 +402,13 @@ class ApiBudgetTests(unittest.TestCase):
         self.set_limit(None)
         self.assertIsNone(self.budget._reserve(1, 'unknown-model', {'input': 'hello'}, False))
 
-    def test_identity_follows_background_and_subprocess_only_for_shared_key(self):
+    def test_identity_and_key_scope_follow_background_and_subprocess(self):
         from background_jobs import BackgroundExecutor
         with patch.object(self.config, 'get_api_key', return_value='shared-key'):
             token = self.budget.set_user(1)
             try:
                 self.assertEqual(self.budget.funded_user('shared-key'), 1)
-                self.assertIsNone(self.budget.funded_user('personal-key'))
+                self.assertEqual(self.budget.funded_user('personal-key'), 1)
                 env = {'BIOBOT_USAGE_USER': 'wrong', 'BIOBOT_USAGE_KEY_HASH': 'wrong'}
                 self.budget.subprocess_context(env, 'shared-key')
                 pool = BackgroundExecutor(1, 'budget-test')
@@ -292,8 +417,10 @@ class ApiBudgetTests(unittest.TestCase):
                 finally:
                     pool.shutdown()
                 self.budget.subprocess_context(env, 'personal-key')
-                self.assertNotIn('BIOBOT_USAGE_USER', env)
+                self.assertEqual(env['BIOBOT_USAGE_USER'], '1')
+                self.assertEqual(env['BIOBOT_USAGE_PERSONAL'], '1')
                 self.budget.subprocess_context(env, 'shared-key')
+                self.assertEqual(env['BIOBOT_USAGE_PERSONAL'], '0')
             finally:
                 self.budget.reset_user(token)
             with patch.dict(os.environ, env):
@@ -310,7 +437,7 @@ class ApiBudgetTests(unittest.TestCase):
             self.assertEqual(response.status_code, 200)
             self.assertEqual(response.json['api_key'], expected)
 
-    def test_sdk_options_keep_metering_and_personal_keys_are_exempt(self):
+    def test_sdk_options_keep_separate_shared_and_personal_metering(self):
         client = Mock()
         client.with_options.return_value = client
         with patch.object(self.config, 'get_api_key', return_value='shared-key'):
@@ -319,7 +446,9 @@ class ApiBudgetTests(unittest.TestCase):
             try:
                 wrapped = constructor(api_key='shared-key')
                 self.assertIsInstance(wrapped.with_options(timeout=10).responses, self.budget._Resource)
-                self.assertIs(constructor(api_key='personal-key'), client)
+                personal = constructor(api_key='personal-key')
+                self.assertIsInstance(personal.responses, self.budget._Resource)
+                self.assertTrue(personal.with_options(timeout=10).responses._personal)
                 self.set_limit(0)
                 with self.assertRaises(self.budget.BudgetError):
                     wrapped.with_options(timeout=10).responses.create(model='test-model', input='hello')

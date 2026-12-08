@@ -1,6 +1,6 @@
 {
   "title": "BioBot survey",
-  "intro": "Complete your assigned task in your own BioBot account, then tell us about your experience. Your task and answers are saved together. If generation fails, you can still describe your attempt.",
+  "intro": "Complete your assigned task in your own BioBot account. Review the protocol, then click “Generate code” in BioBot and return to this survey. No external software or physical device is needed. Your task and answers are saved together. If generation fails, you can still describe your attempt.",
   "pages": [
     {
       "title": "Your attempt",
@@ -28,10 +28,8 @@
       ]
     },
     {
-      "title": "Testing and feedback",
+      "title": "Feedback",
       "questions": [
-        {"id":"code_tested","type":"choice","text":"Did you test the generated script?","options":["Yes, on the real device","Yes, in the device's simulator or software only","No"],"unless":{"attempt_outcome":"Tried, but could not generate a device script"}},
-        {"id":"code_result","type":"choice","text":"If you tested it, what was the result?","options":["Ran as expected","Ran after minor manual edits","Ran but did the wrong thing","Did not run (error)"],"unless":{"attempt_outcome":"Tried, but could not generate a device script","code_tested":"No"}},
         {"id":"comments","type":"text","text":"Any comments or suggestions?","optional":true}
       ]
     }

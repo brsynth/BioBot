@@ -1,4 +1,4 @@
-"""Daily USD allowance for user requests funded by the installation's API key.
+"""Separate daily USD allowances for shared and personal API requests.
 
 Reserve before contacting OpenAI, settle against reported usage afterwards. A
 lost stream/process keeps its reservation until midnight rather than refunding
@@ -45,11 +45,13 @@ def shared_setup():
 
 def init_usage_table(cursor):
     cursor.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS daily_api_limit JSONB")
+    cursor.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS personal_daily_api_limit JSONB")
     cursor.execute('''CREATE TABLE IF NOT EXISTS api_usage (
         id UUID PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
         day DATE NOT NULL, model TEXT NOT NULL, amount NUMERIC(20,8) NOT NULL,
         reserved BOOLEAN NOT NULL DEFAULT TRUE, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())''')
     cursor.execute('CREATE INDEX IF NOT EXISTS api_usage_user_day ON api_usage(user_id, day)')
+    cursor.execute('ALTER TABLE api_usage ADD COLUMN IF NOT EXISTS personal BOOLEAN NOT NULL DEFAULT FALSE')
     cursor.execute("""CREATE TABLE IF NOT EXISTS api_quota_recharges (
         id UUID PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
         day DATE NOT NULL, amount NUMERIC(20,8) NOT NULL CHECK (amount > 0),
@@ -57,14 +59,15 @@ def init_usage_table(cursor):
     cursor.execute('CREATE INDEX IF NOT EXISTS api_quota_recharges_user_day ON api_quota_recharges(user_id,day)')
 
 
-def daily_limit(cursor, user):
-    cursor.execute('SELECT daily_api_limit FROM users WHERE id=%s', (user,))
+def daily_limit(cursor, user, personal=False):
+    column = 'personal_daily_api_limit' if personal else 'daily_api_limit'
+    cursor.execute(f'SELECT {column} FROM users WHERE id=%s', (user,))
     row = cursor.fetchone()
     if row is None:
         raise BudgetError('Your account is no longer available. Please sign in again.')
     setting = row[0]
     if setting is None:
-        return default_limit(cursor)
+        return None if personal else default_limit(cursor)
     return None if setting['usd'] is None else Decimal(str(setting['usd']))
 
 
@@ -74,6 +77,22 @@ def default_limit(cursor):
     if row is None:
         return DEFAULT_LIMIT
     return None if row[0]['usd'] is None else Decimal(str(row[0]['usd']))
+
+
+def quota_status(cursor, user, personal=False):
+    """Current allowance for the active key; shared recharges never fund personal use."""
+    limit = daily_limit(cursor, user, personal)
+    cursor.execute("""SELECT
+        (SELECT COALESCE(SUM(amount),0) FROM api_usage
+         WHERE user_id=%s AND personal=%s AND day=(NOW() AT TIME ZONE 'UTC')::date),
+        (SELECT COALESCE(SUM(amount),0) FROM api_quota_recharges
+         WHERE user_id=%s AND NOT %s AND day=(NOW() AT TIME ZONE 'UTC')::date),
+        ((NOW() AT TIME ZONE 'UTC')::date + INTERVAL '1 day') AT TIME ZONE 'UTC'""", (user, personal, user, personal))
+    spent, credit, resets_at = cursor.fetchone()
+    return {'daily_limit': float(limit) if limit is not None else None,
+            'spent': float(spent), 'credit': float(credit),
+            'remaining': float(max(Decimal(0), limit + credit - spent)) if limit is not None else None,
+            'resets_at': resets_at.isoformat()}
 
 
 def validate_limit(value):
@@ -92,7 +111,7 @@ def _hash(key):
 
 
 def funded_user(key):
-    """Personal credentials bypass the installation allowance, including in subprocesses."""
+    """User requests are metered against the appropriate key's allowance."""
     if _shared_setup.get():
         return None
     user = _actor.get()
@@ -100,16 +119,24 @@ def funded_user(key):
         user = os.environ.get('BIOBOT_USAGE_USER')
         expected = os.environ.get('BIOBOT_USAGE_KEY_HASH')
         return int(user) if user and expected and _hash(key) == expected else None
+    return user if key else None
+
+
+def personal_key(key):
+    if (_actor.get() is None and os.environ.get('BIOBOT_USAGE_USER')
+            and _hash(key) == os.environ.get('BIOBOT_USAGE_KEY_HASH')):
+        return os.environ.get('BIOBOT_USAGE_PERSONAL') == '1'
     from config import get_api_key
-    return user if key and key == get_api_key(required=False) else None
+    return bool(key and key != get_api_key(required=False))
 
 
 def subprocess_context(env, key):
     user = funded_user(key)
-    for name in ('BIOBOT_USAGE_USER', 'BIOBOT_USAGE_KEY_HASH'):
+    for name in ('BIOBOT_USAGE_USER', 'BIOBOT_USAGE_KEY_HASH', 'BIOBOT_USAGE_PERSONAL'):
         env.pop(name, None)
     if user:
-        env.update(BIOBOT_USAGE_USER=str(user), BIOBOT_USAGE_KEY_HASH=_hash(key))
+        env.update(BIOBOT_USAGE_USER=str(user), BIOBOT_USAGE_KEY_HASH=_hash(key),
+                   BIOBOT_USAGE_PERSONAL='1' if personal_key(key) else '0')
 
 
 def _rates(cursor, model):
@@ -127,24 +154,27 @@ def _rates(cursor, model):
     return result
 
 
-def _reserve(user, model, kwargs, embedding):
+def _reserve(user, model, kwargs, embedding, personal=False):
     from config import get_db_connection
     conn = get_db_connection()
     try:
         with conn, conn.cursor() as cursor:
             # Lock before reading settings and totals; works across web workers and subprocesses.
             cursor.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))', (f'api-budget:{user}',))
-            limit = daily_limit(cursor, user=user)
-            if limit is not None:
+            limit = daily_limit(cursor, user=user, personal=personal)
+            scope = 'personal' if personal else 'shared'
+            if limit is not None and not personal:
                 cursor.execute("SELECT COALESCE(SUM(amount),0) FROM api_quota_recharges WHERE user_id=%s AND day=(NOW() AT TIME ZONE 'UTC')::date", (user,))
                 limit += cursor.fetchone()[0]
             if limit == 0:
+                if personal:
+                    raise BudgetError('Your personal daily quota is 0. Increase it in Settings to use your API key.')
                 raise BudgetError('The shared daily allowance is disabled. Add your own API key in Settings.')
             rates = _rates(cursor, model)
             if rates is None:
                 if limit is None:
                     return None
-                raise BudgetError('The shared allowance needs a published price for this model. Ask an administrator to refresh models and prices.')
+                raise BudgetError(f'The {scope} allowance needs a published price for this model. Ask an administrator to refresh models and prices.')
             # UTF-8 bytes provide a conservative text-token bound, plus request framing.
             text = {key: value for key, value in kwargs.items() if key in ('input', 'instructions', 'tools', 'text')}
             tokens = len(json.dumps(text, ensure_ascii=False).encode()) + 256
@@ -155,23 +185,25 @@ def _reserve(user, model, kwargs, embedding):
                 kwargs['max_tool_calls'] = 1
                 tokens += 16000
             base = Decimal(tokens) * rates['input'] / 1_000_000 + (SEARCH_FEE if search else 0)
-            cursor.execute("SELECT COALESCE(SUM(amount), 0) FROM api_usage WHERE user_id=%s AND day=(NOW() AT TIME ZONE 'UTC')::date", (user,))
+            cursor.execute("SELECT COALESCE(SUM(amount), 0) FROM api_usage WHERE user_id=%s AND personal=%s AND day=(NOW() AT TIME ZONE 'UTC')::date", (user, personal))
             spent = cursor.fetchone()[0]
             if limit is not None:
                 remaining = limit - spent - base
                 if not embedding and rates['output'] > 0:
                     output = min(output, int(remaining * 1_000_000 / rates['output']))
                 if remaining < 0 or (not embedding and output < 256):
+                    if personal:
+                        raise BudgetError(f'Your ${limit:.2f} personal daily allowance is used or reserved. It resets at 00:00 UTC. You can change it in Settings.')
                     raise BudgetError(f'Your ${limit:.2f} daily shared allowance is used or reserved by another task. It resets at 00:00 UTC. You can also add your own API key in Settings.')
             if not embedding:
                 kwargs['max_output_tokens'] = output
                 kwargs['service_tier'] = 'default'
             estimate = (base + Decimal(output) * rates['output'] / 1_000_000).quantize(UNIT, rounding=ROUND_CEILING)
             if limit is not None and spent + estimate > limit:
-                raise BudgetError('There is not enough shared daily allowance left for this request. It resets at 00:00 UTC.')
+                raise BudgetError(f'There is not enough {scope} daily allowance left for this request. It resets at 00:00 UTC.')
             identifier = str(uuid.uuid4())
-            cursor.execute("INSERT INTO api_usage(id,user_id,day,model,amount) VALUES(%s,%s,(NOW() AT TIME ZONE 'UTC')::date,%s,%s)",
-                           (identifier, user, model, estimate))
+            cursor.execute("INSERT INTO api_usage(id,user_id,day,model,amount,personal) VALUES(%s,%s,(NOW() AT TIME ZONE 'UTC')::date,%s,%s,%s)",
+                           (identifier, user, model, estimate, personal))
             return identifier, rates, user
     finally:
         conn.close()
@@ -208,8 +240,9 @@ def _settle(reservation, response=None, failed=False):
 
 
 class _Resource:
-    def __init__(self, resource, user, embedding=False):
+    def __init__(self, resource, user, embedding=False, personal=False):
         self._resource, self._user, self._embedding = resource, user, embedding
+        self._personal = personal
 
     def __getattr__(self, name):
         return getattr(self._resource, name)
@@ -217,7 +250,7 @@ class _Resource:
     def create(self, **kwargs):
         if _shared_setup.get():
             return self._resource.create(**kwargs)
-        reservation = _reserve(self._user, kwargs['model'], kwargs, self._embedding)
+        reservation = _reserve(self._user, kwargs['model'], kwargs, self._embedding, personal=self._personal)
         try:
             result = self._resource.create(**kwargs)
         except Exception as error:
@@ -242,25 +275,26 @@ class _Resource:
 
 
 class _Client:
-    def __init__(self, client, user):
-        self._client, self._user = client, user
-        self.responses = _Resource(client.responses, user)
-        self.embeddings = _Resource(client.embeddings, user, embedding=True)
+    def __init__(self, client, user, personal=False):
+        self._client, self._user, self._personal = client, user, personal
+        self.responses = _Resource(client.responses, user, personal=personal)
+        self.embeddings = _Resource(client.embeddings, user, embedding=True, personal=personal)
 
     def __getattr__(self, name):
         return getattr(self._client, name)
 
     def with_options(self, **kwargs):
         kwargs["max_retries"] = 0
-        return _Client(self._client.with_options(**kwargs), self._user)
+        return _Client(self._client.with_options(**kwargs), self._user, self._personal)
 
     copy = with_options
 
 
 def metered_openai(factory):
-    """Wrap the SDK constructor, keeping ordinary clients for personal keys and maintenance."""
+    """Wrap user requests; maintenance keeps an ordinary client."""
     def create(*args, **kwargs):
         client = factory(*args, **kwargs)
-        user = funded_user(kwargs.get('api_key') or getattr(client, 'api_key', None))
-        return _Client(client.with_options(max_retries=0), user) if user else client
+        key = kwargs.get('api_key') or getattr(client, 'api_key', None)
+        user = funded_user(key)
+        return _Client(client.with_options(max_retries=0), user, personal_key(key)) if user else client
     return create

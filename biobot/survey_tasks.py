@@ -6,6 +6,19 @@ import uuid
 from psycopg2.extras import RealDictCursor
 
 GENERIC_INTRO = 'Create a liquid-handling protocol using a supported robot available in BioBot. '
+GENERATE_INSTRUCTION = ('Review the deck and playback in BioBot, then click "Generate code" to create the device file. '
+                        'Return to this survey after your attempt. No external software or physical run is required.')
+
+
+def task_instructions(text):
+    """Clarify unfinished instructions without changing the assigned experiment."""
+    text = text.replace('Review the deck and generate device code. Use simulation if available; a physical run is not required.', GENERATE_INSTRUCTION)
+    text = text.replace('Check it in Cherry Pick if available; a physical run is not required.', GENERATE_INSTRUCTION)
+    text = text.replace('Use a FluentControl GWL worklist within a method configured with matching labware, liquid classes and tips;',
+                        'Ask BioBot for a FluentControl GWL worklist with matching labware, liquid classes and tips;')
+    if 'click "Generate code"' not in text:
+        text += ' ' + GENERATE_INSTRUCTION
+    return text
 
 # Survey scope only: this does not restrict BioBot's general device catalog.
 SURVEY_DEVICES = {
@@ -106,7 +119,7 @@ def exercise(device):
     wells = ', '.join(f'{row}{column}' for column in range(start, start + count))
     mixing = (f'Then mix each destination three times using {(volume_a + volume_b) // 2} µL per mixing cycle. '
               if kind == 'pipetting' else
-              'Use a FluentControl GWL worklist within a method configured with matching labware, '
+              'Ask BioBot for a FluentControl GWL worklist with matching labware, '
               'liquid classes and tips; do not add mixing steps. ')
     text = (
         device_intro(device) +
@@ -118,8 +131,7 @@ def exercise(device):
         f'{volume_b} µL of coloured water. {mixing}'
         'Use fresh tips for transfers to each destination and avoid carrying mixtures back into the reservoirs. '
         'Leave all other plate wells empty. Check the expected final volume in each destination '
-        'and the total volume used from each source. Review the deck and generate device code. '
-        'Use simulation if available; a physical run is not required.'
+        'and the total volume used from each source. ' + GENERATE_INSTRUCTION
     )
     return key, text
 
@@ -149,8 +161,7 @@ def acoustic_exercise(device):
         'Use acoustic transfers only: no pipette tips, reservoirs or pipette-mixing steps. '
         'Leave all other destination wells empty. Check the expected final volume in each destination '
         'and the total volume used from each source. Review the plate layout and generate an Echo Cherry Pick '
-        'CSV picklist with transfer volumes in nanolitres. Check it in Cherry Pick if available; '
-        'a physical run is not required.'
+        'CSV picklist with transfer volumes in nanolitres. ' + GENERATE_INSTRUCTION
     )
     return key, text
 
@@ -178,6 +189,12 @@ def assign(conn, user_id):
                 cursor.execute('''UPDATE survey_tasks SET device_name=%s,task_text=%s WHERE id=%s RETURNING *''',
                     (device, device_intro(device) + task['task_text'][len(GENERIC_INTRO):], str(task['id'])))
                 task = cursor.fetchone()
+        if not task['submitted_at']:
+            text = task_instructions(task['task_text'])
+            if text != task['task_text']:
+                with conn.cursor(cursor_factory=RealDictCursor) as cursor:
+                    cursor.execute('UPDATE survey_tasks SET task_text=%s WHERE id=%s RETURNING *', (text, str(task['id'])))
+                    task = cursor.fetchone()
         return task
     device = choose_device(conn)
     with conn.cursor(cursor_factory=RealDictCursor) as cursor:

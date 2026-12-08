@@ -398,6 +398,10 @@ def process_user_query(user_query, chat_history, model, api_key=None, export=Fal
                     else:
                         content = "".join(final_code_lines).strip()
                         if content:
+                            if not export and detected_format == 'json':
+                                import protocol_lang
+                                if protocol_lang.parse(content) is None:
+                                    raise RuntimeError('The generated protocol could not be read. Please retry your request.')
                             yield FORMAT_MARKER + detected_format + "\n" + content
                         else:
                             raise RuntimeError("Protocol generation ended without an answer. Please retry your request.")

@@ -35,6 +35,14 @@ def variant(**changes):
 
 
 class ExpansionTests(unittest.TestCase):
+    def test_parse_accepts_whole_json_fences_but_not_prose_around_a_protocol(self):
+        raw = json.dumps(DILUTION)
+        for source in (raw, '```json\n' + raw + '\n```', '```\n' + raw + '\n```',
+                       '  ```JSON\r\n' + raw + '\r\n```  '):
+            self.assertEqual(lang.parse(source), DILUTION)
+        for source in ('Summary:\n```json\n' + raw + '\n```', '```python\n' + raw + '\n```', '{}'):
+            self.assertIsNone(lang.parse(source))
+
     def test_unresolved_hardware_keeps_its_label_and_declared_geometry_without_inventing_an_identifier(self):
         protocol=variant()
         protocol['labware'][0].update(identifier=None,type='96-well plate')

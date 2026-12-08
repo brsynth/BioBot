@@ -32,7 +32,7 @@ def users():
                 COALESCE(usage.amount,0) AS daily_api_spent,COALESCE(credits.amount,0) AS daily_api_credit
                 FROM users u
                 LEFT JOIN (SELECT user_id,SUM(amount) AS amount FROM api_usage
-                           WHERE day=(NOW() AT TIME ZONE 'UTC')::date GROUP BY user_id) usage ON usage.user_id=u.id
+                           WHERE NOT personal AND day=(NOW() AT TIME ZONE 'UTC')::date GROUP BY user_id) usage ON usage.user_id=u.id
                 LEFT JOIN (SELECT user_id,SUM(amount) AS amount FROM api_quota_recharges
                            WHERE day=(NOW() AT TIME ZONE 'UTC')::date GROUP BY user_id) credits ON credits.user_id=u.id
                 ORDER BY u.id""")

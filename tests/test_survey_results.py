@@ -188,6 +188,8 @@ class SurveyResultsTests(unittest.TestCase):
         self.assertEqual(self.task(),task)
         self.restart(task)
         self.submit_survey(failed=True)
+        self.assertEqual(self.client.get('/admin/survey').status_code,403)
+        self.login(1)
         user=next(row for row in self.client.get('/admin/survey').json['users'] if row['id']==2)
         history=user['submissions']
         self.assertEqual(len(history),3)
@@ -195,6 +197,22 @@ class SurveyResultsTests(unittest.TestCase):
         self.assertEqual(history[1]['answers']['comments'],'Edited feedback')
         self.assertEqual(history[2]['answers']['comments'],'My feedback')
         self.assertEqual({entry['task_id'] for entry in history[1:]},{task})
+
+    def test_unfinished_task_gets_generate_code_instructions_without_reassignment(self):
+        task = self.task()
+        legacy = 'Transfer 20 µL from A1 to B1. Review the deck and generate device code. Use simulation if available; a physical run is not required.'
+        with self.connection() as conn, conn.cursor() as cursor:
+            cursor.execute('UPDATE survey_tasks SET task_text=%s WHERE id=%s', (legacy,task))
+            cursor.execute('SELECT id,task_key,device_name,assigned_at FROM survey_tasks WHERE id=%s', (task,))
+            before = cursor.fetchone()
+        self.assertEqual(self.client.get('/survey').status_code,200)
+        with self.connection() as conn, conn.cursor() as cursor:
+            cursor.execute('SELECT id,task_key,device_name,assigned_at,task_text FROM survey_tasks WHERE id=%s', (task,))
+            after = cursor.fetchone()
+        self.assertEqual(after[:4],before)
+        self.assertTrue(after[4].startswith('Transfer 20 µL from A1 to B1.'))
+        self.assertIn('click "Generate code"',after[4])
+        self.assertNotIn('Use simulation if available',after[4])
 
     def test_new_attempt_keeps_previous_script_snapshot_and_rejects_old_scripts(self):
         self.login(2)
@@ -227,7 +245,7 @@ class SurveyResultsTests(unittest.TestCase):
         self.assertIsNotNone(stored['submitted_at'])
         self.assertEqual(stored['answers']['protocol_run'],'')
         self.assertEqual(stored['answers']['checks'],'')
-        self.assertEqual(stored['answers']['code_tested'],'')
+        self.assertNotIn('code_tested',stored['answers'])
         self.assertEqual(self.client.get('/admin/survey/2/run').status_code,404)
 
     def test_legacy_answers_and_regular_submission_timestamps_survive_migration(self):
