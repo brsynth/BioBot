@@ -794,6 +794,7 @@
     }
     if (window.getWorkspaceProtocol?.()?.code !== protocol || currentChatId !== chatId) return;
     showExportProgress(job);
+    if (deliver || start) window.refreshUserQuota?.();
     if (start && job.state === "running") refreshExportingChats();
     if (job.state === "running") exportTimer = setTimeout(() => pollExport(false, true), 3000);
     else if (job.state === "done") {

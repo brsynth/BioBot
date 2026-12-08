@@ -39,3 +39,15 @@ test('streamed code never appears in chat, even when fences split across reads',
     assert.equal(visible, 'Before\n\nAfter');
   }
 });
+
+test('a final explanation in a text fence remains visible instead of becoming a hidden protocol', () => {
+  const text = '```text\nCould not prepare this protocol. Please choose a compatible plate.\n```';
+  for (let split = 1; split < text.length; split++) {
+    const w = setup();
+    const message = {_buffer:'', children:[], appendChild(node) {this.children.push(node);}};
+    w.appendChunkToBotMessage(message, text.slice(0, split));
+    w.appendChunkToBotMessage(message, text.slice(split));
+    assert.equal(message.children.filter(node=>node.className==='protocol-deck-link').length, 0);
+    assert.match(message.children.map(node=>node.textContent).join(''), /Could not prepare this protocol/);
+  }
+});

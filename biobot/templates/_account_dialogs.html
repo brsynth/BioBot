@@ -34,6 +34,12 @@
           <label for="profile-country">Country</label>
           <input id="profile-country" type="text" />
         </div>
+        <div id="personal-quota-settings" class="form-group" hidden>
+          <label for="personal-quota-limit">Personal API daily quota (USD)</label>
+          <input id="personal-quota-limit" type="number" min="0" max="1000000" step="any" disabled>
+          <label class="personal-quota-toggle"><input id="personal-quota-unlimited" type="checkbox" checked disabled> Unlimited</label>
+          <p class="personal-quota-help">Limits your personal-key requests in BioBot. Resets at 00:00 UTC. Set 0 to pause requests. Running requests reserve allowance; shared device preparation is excluded.</p>
+        </div>
         <details class="form-group password-section">
           <summary>Change password</summary>
           <input id="current-password" type="password" placeholder="Current password" autocomplete="current-password" />

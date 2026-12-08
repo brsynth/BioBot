@@ -334,7 +334,7 @@ function collectQuestionAnswers(form) {
     const qid = slide.dataset.qid;
     const questionText = slide.querySelector(".question-label").textContent;
     if (slide.dataset.unknown === "true") {
-      answers.push({ question: questionText, answers: ["Don't know — suggest a suitable default if possible."] });
+      answers.push({ question: questionText, answers: ["Don't know — choose a suitable documented default. For hardware, a compatible standard source arrangement may replace an unsupported example layout; preserve the liquids, quantities and destination operations, and state the adopted choice."] });
       continue;
     }
     const checked = slide.querySelectorAll(`input[name="q_${qid}"]:checked`);

@@ -330,6 +330,12 @@
 .container:has(> .deck-panel:not(.hidden)):has(.sidebar.collapsed) > .app-left {flex-basis:calc(56px + clamp(300px,26vw,360px))}
 .account-menu {position:relative; flex-shrink:0; margin-left:auto; display:flex; flex-direction:row-reverse; align-items:center; gap:8px}
 .account-username {color:var(--text-secondary); max-width:min(180px,25vw); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:13px; font-weight:500}
+.account-identity {display:flex;flex-direction:column;align-items:flex-end;min-width:0;gap:2px}
+.account-quota {font-size:11px;color:var(--text-secondary);white-space:nowrap;font-variant-numeric:tabular-nums}
+.account-quota.is-empty {color:var(--danger)}
+.personal-quota-toggle {display:flex;align-items:center;gap:8px;margin-top:8px}
+.personal-quota-toggle input {width:auto;margin:0}
+.personal-quota-help {font-size:12px;color:var(--text-secondary)}
 .account-menu-content {display:flex; flex-direction:row; align-items:center; gap:6px; white-space:nowrap}
 /* Right to left from the account icon: log out, settings, appearance. */
 .account-menu-content .appearance-control {order:1}

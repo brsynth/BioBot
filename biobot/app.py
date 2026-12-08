@@ -1523,13 +1523,13 @@ def chat_stream(chat_id):
     if workspace_protocol and workspace_protocol.strip():
         messages.insert(max(0, len(messages) - 1), {"role": "assistant", "content": PROTOCOL_MESSAGE + "\n" + workspace_protocol})
     if deck_layout is not None:
-        import json
         messages.insert(max(0, len(messages) - 1), {"role": "assistant", "content": DECK_MESSAGE + " Preserve its current labware and instruments except for changes explicitly requested by the user. Keep documented positions and fixed hardware. Coordinates describe displayed loading positions, not internal operating geometry: " + json.dumps(deck_layout)})
 
     # ---- STREAM RESPONSE ----
     def generate():
         full_reply = ""
         detected_format = "text"
+        notices = []
 
         from engine import RAG_STATUS_PREFIX, FAILED_CODE_MARKER, FORMAT_MARKER, DECK_EDIT_MARKER
         
@@ -1561,6 +1561,10 @@ def chat_stream(chat_id):
             for chunk in result:
                 if chunk.startswith(RAG_STATUS_PREFIX):
                     status_text = chunk[len(RAG_STATUS_PREFIX):]
+                    if status_text.startswith('__NOTICE__:'):
+                        notice = json.loads(status_text[len('__NOTICE__:'):])
+                        if isinstance(notice, str) and notice.strip():
+                            notices.append(notice)
                     yield "__STATUS__:" + status_text + " " * 256 + "\n"
                     continue
                 # Extract format marker if present at start of content
@@ -1669,6 +1673,8 @@ def chat_stream(chat_id):
                 # else: normal text (general/out response) — save as-is
                 if detected_format != "text" and not full_reply.startswith(FAILED_CODE_MARKER):
                     save_content = "Your protocol, deck and playback are ready.\n\n" + save_content
+                if notices:
+                    save_content = '\n\n'.join(notices) + '\n\n' + save_content
 
             # Encrypt before saving (using server key — survives password resets)
             encrypted_content = encrypt_message(save_content)
@@ -1914,6 +1920,29 @@ def rename_chat(chat_id):
     return jsonify({"success": True})
 
 
+@app.route('/user/quota', methods=['GET'])
+def get_user_quota():
+    user_id = session.get('user')
+    if not user_id:
+        return jsonify({'error': 'Not logged in'}), 403
+    from api_budget import quota_status
+    conn = get_db_connection()
+    try:
+        with conn, conn.cursor() as cursor:
+            cursor.execute('SELECT api_key FROM users WHERE id=%s', (user_id,))
+            row = cursor.fetchone()
+            if row is None:
+                return jsonify({'error': 'User not found'}), 404
+            key = decrypt_text(row[0])
+            personal = bool(key and key != get_api_key(required=False))
+            status = quota_status(cursor, user_id, personal=personal)
+    finally:
+        conn.close()
+    response = jsonify({**status, 'personal_key': personal})
+    response.headers['Cache-Control'] = 'no-store'
+    return response
+
+
 @app.route("/user/profile", methods=["GET"])
 def get_user_profile():
     user_id = session.get("user")
@@ -1924,7 +1953,7 @@ def get_user_profile():
     try:
         conn = get_db_connection()
         user = fetchone_dict(conn,
-            "SELECT id, first_name, last_name, email, api_key, role, country, admin_status, created_at FROM users WHERE id = %s",
+            "SELECT id, first_name, last_name, email, api_key, role, country, admin_status, created_at, personal_daily_api_limit FROM users WHERE id = %s",
             (user_id,)
         )
     finally:
@@ -1935,6 +1964,7 @@ def get_user_profile():
         return jsonify({"error": "User not found"}), 404
 
     user_dict = dict(user)
+    user_dict['personal_daily_api_limit'] = (user_dict['personal_daily_api_limit'] or {}).get('usd')
     user_dict["api_key"] = decrypt_text(user_dict.get("api_key", ""))
     if user_dict["api_key"] == get_api_key(required=False):
         user_dict["api_key"] = ""  # older accounts may contain a copy of the installation key
@@ -1950,7 +1980,9 @@ def update_user_profile():
     if not user_id:
         return jsonify({"error": "Not logged in"}), 403
 
-    data = request.get_json()
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({'error': 'Expected profile settings.'}), 400
     first_name = data.get("first_name", "").strip()
     last_name = data.get("last_name", "").strip()
     email = data.get("email", "").strip()
@@ -1960,15 +1992,26 @@ def update_user_profile():
     if not first_name or not last_name or not email:
         return jsonify({"error": "Missing required fields"}), 400
 
+    personal_quota = None
+    if 'personal_daily_api_limit' in data:
+        if not api_key or api_key == get_api_key(required=False):
+            return jsonify({'error': 'Enter your personal API key to set its daily quota.'}), 400
+        from api_budget import validate_limit
+        try:
+            personal_quota = psycopg2.extras.Json({'usd': validate_limit(data['personal_daily_api_limit'])})
+        except ValueError as error:
+            return jsonify({'error': str(error)}), 400
+
     conn = None
     try:
         conn = get_db_connection()
         execute(conn,
             """
-            UPDATE users SET first_name = %s, last_name = %s, email = %s, api_key = %s, country = %s
+            UPDATE users SET first_name = %s, last_name = %s, email = %s, api_key = %s, country = %s,
+                personal_daily_api_limit = COALESCE(%s,personal_daily_api_limit)
             WHERE id = %s
             """,
-            (first_name, last_name, email, encrypt_text(api_key), country, user_id),
+            (first_name, last_name, email, encrypt_text(api_key), country, personal_quota, user_id),
             commit=True
         )
     except psycopg2.errors.UniqueViolation:

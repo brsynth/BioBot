@@ -6,6 +6,7 @@ from api_budget import metered_openai
 OpenAI = metered_openai(OpenAI)
 from model_settings import model_for
 from workspace_context import WORKSPACE_GUIDANCE
+from protocol_setup import request_history, followup_questions
 
 
 def get_openai_client(api_key):
@@ -54,7 +55,7 @@ RULES:
 - Before including a question, ask: does only the user know this fact, and would different answers materially change the experimental outcome or feasibility? If not, omit it and choose a justified default. Do not ask users to design the implementation for BioBot.
 - Interpret a terse request at the simplest scope consistent with its wording. Do not introduce unrequested experimental complexity such as multiple conditions, ranges, repeated runs, or alternative workflows and then ask questions to configure it. Missing optional preferences delegate a choice to BioBot; they are not missing essential information. Briefly state the chosen minimal scope so the user can override it.
 - Use ordinary language and the minimum useful precision. Do not demand exact identifiers, versions, configuration details, or operating preferences unless they are indispensable to this request and cannot be inferred from context or documentation. Briefly state adopted routine defaults in the questionnaire message and preserve them in the final protocol.
-- The UI provides a "Don't know" action for every question; do not add duplicate unknown options. Treat that answer as permission to choose a justified default where possible, not as a value. Do not repeat the same question after "Don't know". If an essential fact cannot be inferred or defaulted, ask one simpler alternative that helps establish it. Never invent measurements or material properties. Make chosen defaults explicit in the protocol request/output.
+- The UI provides a "Don't know" action for every question; do not add duplicate unknown options. Treat that answer as permission to choose a justified default where possible, not as a value. For hardware, this can include a different documented compatible source-container arrangement when an example layout is unsupported; preserve liquid quantities and destination operations, and state the remapping. Do not repeat the same question after "Don't know". If an essential fact cannot be inferred or defaulted, ask one simpler alternative that helps establish it. Never invent measurements or material properties. Make chosen defaults explicit in the protocol request/output.
 - Do not ask again about information the user already provided unless it conflicts with another requirement. Read the conversation carefully. Only ask what is genuinely missing or needs correction.
 - Recheck submitted answers, including [PROTOCOL_PARAMS], for contradictions. Do not introduce a second questionnaire for details that should have been collected upfront or can use justified defaults. The latest explicit answer replaces an earlier value.
 - Infer constraints from the requested operation and known parameters, including units and relationships between quantities. Order dependent questions after their prerequisites. Offer only options consistent with known constraints; never assume an unanswered parameter's value. Allow custom answers for quantities.
@@ -85,7 +86,7 @@ def check_sufficient_info(query, history, api_key, *, allow_general=False):
  
     recent = [m for m in history if m["role"] != "system"]
     if not submitted:
-        recent = recent[-6:]
+        recent = request_history(recent, assistant_limit=6)
     conversation = "\n".join(
         f"{'User' if m['role'] == 'user' else 'Assistant'}: {m['content']}"
         for m in recent
@@ -101,6 +102,8 @@ Combine answers from ALL previous questionnaires with the latest submission; the
 Return SUFFICIENT unless the supplied facts contain a concrete physical or logical contradiction, or an indispensable user-only fact remains unknown and cannot be derived or reasonably defaulted.
 Calculate derived quantities yourself. Never ask the user to confirm a calculation, supply redundant parameters, repeat an answered question, or choose implementation details.
 Only return correction questions for an actual unresolved blocker. In message, explain the conflicting supplied values or why the unknown fact prevents generation. Preserve all other answers and ask only for the correction.
+Any correction questionnaire MUST include "blocker": {"kind": "contradiction or missing_user_fact", "detail": "Specific conflicting values or an indispensable user-only fact that cannot be defaulted", "question_ids": ["affected question IDs"]}.
+Never call an already supplied or delegated choice a missing user fact. Routine implementation details are BioBot's responsibility.
 """
     messages = [
         {"role": "system", "content": prompt},
@@ -137,7 +140,7 @@ Only return correction questions for an actual unresolved blocker. In message, e
         except json.JSONDecodeError:
             questions = None
         if valid_questionnaire(questions):
-            return questions
+            return followup_questions(questions, query, history) if submitted else questions
         if attempt == 0:
             messages.extend([
                 {"role": "assistant", "content": answer},

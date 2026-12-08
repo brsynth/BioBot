@@ -36,15 +36,16 @@ class ExportValidationTests(unittest.TestCase):
                            'program':[{'transfer':{'from':'plate:A1','to':'plate:B1','volume':volume}}]})
 
     def test_invalid_export_never_reads_cache_or_starts_a_job(self):
-        for start in (False,True):
-            self.payload.update(protocol=self.protocol(0),start=start)
-            with patch('threading.Thread') as thread:
-                reply,status=self.env['export_protocol']()
-            self.assertEqual(status,400)
-            self.assertIn('Correct the protocol',reply['error'])
-            self.context.assert_not_called()
-            self.saved.assert_not_called()
-            thread.assert_not_called()
+        for protocol in (self.protocol(0), '```json\n' + self.protocol(0) + '\n```'):
+            for start in (False,True):
+                self.payload.update(protocol=protocol,start=start)
+                with patch('threading.Thread') as thread:
+                    reply,status=self.env['export_protocol']()
+                self.assertEqual(status,400)
+                self.assertIn('Correct the protocol',reply['error'])
+                self.context.assert_not_called()
+                self.saved.assert_not_called()
+                thread.assert_not_called()
 
     def test_valid_transfer_with_empty_destination_can_start_export(self):
         self.payload['protocol']=self.protocol(50)
@@ -79,6 +80,45 @@ class ExportReviewTests(unittest.TestCase):
         exec(compile(ast.Module(body=[branch], type_ignores=[]), '<export-context>', 'exec'), env)
         self.assertIn(json.dumps(protocol, ensure_ascii=False), env['consolidated_query'])
         self.assertIn('current protocol takes precedence', env['consolidated_query'])
+
+    def test_legacy_or_fenced_source_is_preserved_instead_of_becoming_an_empty_protocol(self):
+        import protocol_lang
+        tree = ast.parse((ROOT / 'biobot/main_rag.py').read_text())
+        branch = next(node for node in tree.body if isinstance(node, ast.If)
+                      and isinstance(node.test, ast.Name) and node.test.id == 'export_mode')
+        structured = {'device': 'Echo 525', 'program': [{'wait': {'minutes': 1}}]}
+        legacy = 'Source Well,Destination Well,Transfer Volume\nA5,E4,300\nA7,E4,425'
+        for source in (legacy, '```json\n' + json.dumps(structured) + '\n```'):
+            env = {'export_mode': True, 'user_query': source, 'json': json,
+                   'protocol_lang': protocol_lang, 'chat_history': [], 'user_api_key': 'test-key',
+                   'consolidate_request': Mock(return_value='Older chat summary')}
+            exec(compile(ast.Module(body=[branch], type_ignores=[]), '<export-context>', 'exec'), env)
+            query = env['consolidated_query']
+            self.assertIn(legacy if source == legacy else json.dumps(structured), query)
+            self.assertNotIn('output file):\n{}', query)
+
+    def test_partial_fallback_receives_the_exact_source_even_for_legacy_protocols(self):
+        import protocol_lang, partial_export
+        tree = ast.parse((ROOT / 'biobot/main_rag.py').read_text())
+        start = next(index for index, node in enumerate(tree.body) if isinstance(node, ast.Assign)
+                     and any(isinstance(target, ast.Name) and target.id == 'source_protocol' for target in node.targets))
+        end = next(index for index, node in enumerate(tree.body) if isinstance(node, ast.Expr)
+                   and isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Name)
+                   and node.value.func.id == 'log' and node.value.args and isinstance(node.value.args[0], ast.Constant)
+                   and node.value.args[0].value == 'OUTCOME')
+        legacy = 'Source Well,Destination Well,Transfer Volume\nA5,E4,300\nA7,E4,425'
+        structured = {'device': 'Echo 525', 'program': [{'wait': {'minutes': 1}}]}
+        for source in (legacy, '```json\n' + json.dumps(structured) + '\n```'):
+            env = {'protocol_lang': protocol_lang, 'user_query': source, 'consolidated_query': 'Request',
+                   'chunks': [], 'chunk_sources': [], 'index': None, 'handler_config': {'name': 'Echo 525'},
+                   'search_query': None, 'json': json, 'log': Mock(),
+                   'run_query_and_fix': Mock(return_value=(None, ['Documented import schema'], [], 1, 'Failed', 'Old file'))}
+            with patch.object(partial_export, 'generate_partial_export', return_value={
+                    'code': 'importable file', 'format': 'csv', 'warning': 'Complete plate setup.'}) as generate, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                exec(compile(ast.Module(body=tree.body[start:end], type_ignores=[]), '<fallback>', 'exec'), env)
+            self.assertEqual(generate.call_args.args[0], legacy if source == legacy else structured)
+            self.assertEqual(env['final_code'], 'importable file')
 
     def test_export_corrections_keep_the_documented_import_schema(self):
         tree = ast.parse((ROOT / 'biobot/main_rag.py').read_text())

@@ -68,11 +68,47 @@ class SufficiencyTests(unittest.TestCase):
         self.assertIn("corrected answer", content)
 
     def test_conflicting_submission_returns_correction_questions(self):
-        data = {"questions": [{"id": "correction", "question": "Correct this value?"}]}
+        data = {"questions": [{"id": "correction", "question": "Correct this value?"}],
+                "blocker": {"kind": "contradiction", "detail": "Transfer 50 µL exceeds the supplied 20 µL source volume.",
+                            "question_ids": ["correction"]}}
         self.outputs(json.dumps(data))
         self.assertEqual(questionnaire.check_sufficient_info("[PROTOCOL_PARAMS] conflicting answer", [], "key"), data)
         self.assertEqual([call.kwargs["model"] for call in self.client.responses.create.call_args_list],
                          [config.biobot_model])
+
+    def test_completed_answers_do_not_start_another_generic_questionnaire(self):
+        data = {'questions': [{'id': 'software', 'question': 'Which software version?'}]}
+        self.outputs(json.dumps(data))
+        self.assertIsNone(questionnaire.check_sufficient_info('[PROTOCOL_PARAMS] Choose defaults for me.', [], 'key'))
+
+    def test_supplied_or_delegated_facts_are_not_reasked_as_missing(self):
+        data = {'questions': [{'id': 'plate', 'question': 'Which plate?'}],
+                'blocker': {'kind': 'missing_user_fact', 'detail': 'Plate is missing.', 'question_ids': ['plate']}}
+        history = [{'role': 'user', 'content': 'Make a protocol'},
+                   {'role': 'assistant', 'content': '__QUESTIONS__:' + json.dumps(data)}]
+        self.outputs(json.dumps(data))
+        self.assertIsNone(questionnaire.check_sufficient_info("[PROTOCOL_PARAMS] Which plate? Don't know — choose a suitable default.", history, 'key'))
+
+    def test_clarifications_are_bounded_and_report_the_specific_unresolved_issue(self):
+        data = {'questions': [{'id': 'volume', 'question': 'Correct the volume?'}],
+                'blocker': {'kind': 'contradiction', 'detail': '50 µL exceeds the 20 µL source.', 'question_ids': ['volume']}}
+        history = [{'role': 'user', 'content': 'Make a protocol'},
+                   {'role': 'assistant', 'content': '__QUESTIONS__:' + json.dumps(data)},
+                   {'role': 'user', 'content': '[PROTOCOL_PARAMS] volume 50'},
+                   {'role': 'assistant', 'content': '__QUESTIONS__:' + json.dumps(data)}]
+        self.outputs(json.dumps(data))
+        with self.assertRaisesRegex(ValueError, '50 µL exceeds the 20 µL source'):
+            questionnaire.check_sufficient_info('[PROTOCOL_PARAMS] volume 50', history, 'key')
+
+    def test_a_generate_followup_keeps_older_user_requirements_and_answers(self):
+        history = [{'role': 'user', 'content': 'Original task: eight wells, with 5 µL in each.'},
+                   {'role': 'user', 'content': '[PROTOCOL_PARAMS] Use the documented plate defaults.'}]
+        history += [{'role': 'assistant', 'content': 'Recent preparation status'}] * 10
+        self.outputs('SUFFICIENT')
+        self.assertIsNone(questionnaire.check_sufficient_info('Generate it now', history, 'key'))
+        content = self.client.responses.create.call_args.kwargs['input'][1]['content']
+        self.assertIn('eight wells, with 5 µL in each', content)
+        self.assertIn('documented plate defaults', content)
 
     def test_completed_questionnaire_preserves_original_context_and_validates_answers(self):
         data = {"questions": [{"id": "derived", "question": "What is the calculated quantity?"}]}
@@ -255,6 +291,41 @@ class DispatchTests(unittest.TestCase):
             reply = ''.join(engine.process_user_query('Generate the protocol', [], 'model', api_key='key'))
         self.assertIn('__FORMAT__:text', reply)
         self.assertIn('__FAILED_CODE__:Documented constraint', reply)
+
+    def test_notice_metadata_does_not_contaminate_protocol_json(self):
+        code = json.dumps({'device': 'Robot', 'program': []})
+        notice = 'Protocol feasibility notice\nA documented default was selected.'
+        process = Mock(stdout=iter(['STEP:__NOTICE__:' + json.dumps(notice) + '\n', 'FORMAT:json\n', code + '\n']), returncode=0)
+        with patch.object(engine, 'check_sufficient_info', return_value=None), \
+             patch.object(engine.subprocess, 'Popen', return_value=process):
+            reply = list(engine.process_user_query('Generate the protocol', [], 'model', api_key='key'))
+        self.assertEqual(reply[0], engine.RAG_STATUS_PREFIX + '__NOTICE__:' + json.dumps(notice))
+        self.assertEqual(json.loads(reply[-1].split('\n', 1)[1]), json.loads(code))
+
+    def test_feasibility_output_uses_metadata_only_when_there_are_issues(self):
+        import ast
+        import contextlib
+        import io
+        tree = ast.parse((ROOT / 'biobot' / 'main_rag.py').read_text())
+        branch = next(node for node in tree.body if isinstance(node, ast.If)
+                      and ast.unparse(node.test) == 'feasibility_result is not None')
+        code = compile(ast.Module(body=[branch], type_ignores=[]), '<feasibility output>', 'exec')
+        for issues in ([], ['Documented default chosen']):
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                exec(code, {'feasibility_result': {'feasible': True, 'issues': issues},
+                            'format_feasibility_response': lambda _: 'Notice\nDetails', 'json': json})
+            if issues:
+                self.assertEqual(output.getvalue(), 'STEP:__NOTICE__:' + json.dumps('Notice\nDetails') + '\n')
+            else:
+                self.assertEqual(output.getvalue(), '')
+
+    def test_prose_prefixed_json_fails_before_deck_extraction(self):
+        process = Mock(stdout=iter(['Protocol feasibility notice\n', 'FORMAT:json\n', '{"device":"Robot","program":[]}\n']), returncode=0)
+        with patch.object(engine, 'check_sufficient_info', return_value=None), \
+             patch.object(engine.subprocess, 'Popen', return_value=process):
+            with self.assertRaisesRegex(RuntimeError, 'generated protocol could not be read'):
+                list(engine.process_user_query('Generate the protocol', [], 'model', api_key='key'))
 
     def test_status_only_success_is_not_a_valid_answer(self):
         process = Mock(stdout=iter(["STEP:Preparing...\n"]), returncode=0)

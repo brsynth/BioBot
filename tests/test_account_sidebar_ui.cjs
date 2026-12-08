@@ -73,3 +73,46 @@ test('shared account controls open profile without initializing a chat workspace
   assert.equal(typeof w.get('logout-btn').events.click,'function');
   assert.equal(typeof w.get('change-password-btn').events.click,'function');
 });
+
+test('Settings edits a personal quota, saves it with the key and refreshes the header',async()=>{
+  const w=setup(),requests=[];let refreshed=0;
+  w.context.localStorage={setItem(){}};w.context.window.refreshUserQuota=()=>refreshed++;
+  w.context.fetch=async(url,options={})=>{
+    requests.push({url,options});
+    return {ok:true,json:async()=>options.method==='POST'?{success:true}:
+      {first_name:'Test',last_name:'User',email:'user@example.test',country:'France',api_key:'sk-personal',personal_daily_api_limit:0.25}};
+  };
+  vm.runInContext(accountSource,w.context);
+  await w.get('settings-btn').events.click();
+  assert.equal(w.get('personal-quota-settings').hidden,false);
+  assert.equal(w.get('personal-quota-limit').value,'0.25');
+  assert.equal(w.get('personal-quota-limit').disabled,true);
+  w.get('edit-profile').events.click();
+  assert.equal(w.get('personal-quota-limit').disabled,false);
+  w.get('personal-quota-limit').value='0';w.get('personal-quota-limit').reportValidity=()=>true;
+  await w.get('save-profile').events.click();
+  assert.equal(JSON.parse(requests.at(-1).options.body).personal_daily_api_limit,0);
+  assert.equal(refreshed,1);
+  w.get('personal-quota-unlimited').checked=true;w.get('personal-quota-unlimited').events.change();
+  assert.equal(w.get('personal-quota-limit').disabled,true);
+  await w.get('save-profile').events.click();
+  assert.equal(JSON.parse(requests.at(-1).options.body).personal_daily_api_limit,null);
+});
+
+test('Settings offers a personal quota only when a key is entered and validates before saving',async()=>{
+  const w=setup(),requests=[],errors=[];
+  w.context.localStorage={setItem(){}};w.context.alert=text=>errors.push(text);
+  w.context.fetch=async(url,options={})=>{requests.push({url,options});return {ok:true,json:async()=>
+    options.method==='POST'?{success:true}:{first_name:'Test',last_name:'User',email:'user@example.test',api_key:''}};};
+  vm.runInContext(accountSource,w.context);await w.get('settings-btn').events.click();
+  assert.equal(w.get('personal-quota-settings').hidden,true);
+  w.get('edit-profile').events.click();w.get('api_key').value='sk-personal';w.get('api_key').events.input();
+  assert.equal(w.get('personal-quota-settings').hidden,false);
+  w.get('personal-quota-unlimited').checked=false;w.get('personal-quota-unlimited').events.change();
+  w.get('personal-quota-limit').value='';
+  await w.get('save-profile').events.click();assert.equal(requests.length,1);assert.equal(errors.length,1);
+  w.get('api_key').value='';w.get('api_key').events.input();
+  assert.equal(w.get('personal-quota-settings').hidden,true);
+  await w.get('save-profile').events.click();
+  assert.equal(Object.hasOwn(JSON.parse(requests.at(-1).options.body),'personal_daily_api_limit'),false);
+});

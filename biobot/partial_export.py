@@ -78,7 +78,7 @@ evidence (nonempty list of {{url, quote}}: short verbatim passages from those so
 format, columns, separators and codes used; they are checked against the sources).
 Documentation:
 {documentation}
-Source BioBot protocol:
+Source protocol (structured BioBot JSON or original source text):
 {json.dumps(protocol,ensure_ascii=False)}''')
     candidate = ask(documentation)
     excerpts = _excerpts(candidate.get('evidence'), fetch_text) if fetch_text and isinstance(candidate,dict) else []
