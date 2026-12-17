@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v1.8.0-rc.17 (2026-12-17)
+
+### Features
+
+- Support reviewed non-liquid device integrations
+  ([`f4510f5`](https://github.com/brsynth/BioBot/commit/f4510f5a4d436efba62f2303ee69906eca8e1fc0))
+
+
 ## v1.8.0-rc.16 (2026-12-07)
 
 ### Bug Fixes
