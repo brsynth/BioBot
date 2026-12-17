@@ -1,4 +1,4 @@
-/* Appeals for rejected device classifications. User text is rendered as text only. */
+/* Exact-model integration requests. User text is rendered as text only. */
 (() => {
   const offer = document.getElementById('device-integration-offer');
   if (!offer) return;

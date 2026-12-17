@@ -224,7 +224,8 @@ def claim_profile(cursor, key, profile, refresh=False):
                     (target['lookup_key'],target['lookup_key']))
                 preserve_edits = cursor.fetchone() is not None
         merged = {**profile, **previous} if preserve_edits else {**previous, **profile}
-        for field in ('programmable', 'is_liquid_handling_robot', 'robot_evidence'):
+        for field in ('programmable', 'is_liquid_handling_robot', 'robot_evidence',
+                      'programmability_evidence', 'code_generation_evidence', 'code_verification_evidence'):
             if field in profile:
                 merged[field] = profile[field]
         profile = {**merged, 'identity': profile.get('identity') or previous.get('identity'),

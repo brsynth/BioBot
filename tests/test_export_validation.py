@@ -174,7 +174,7 @@ class ExportReviewTests(unittest.TestCase):
         tree=ast.parse((ROOT/'biobot/main_rag.py').read_text())
         function=next(node for node in tree.body if isinstance(node,ast.FunctionDef) and node.name=='validate_llm_review')
         client=Mock();client.with_options.return_value=client
-        env={'get_openai_client':lambda _:client,'user_api_key':'test-key','model_for':lambda _:'test-model'}
+        env={'get_openai_client':lambda _:client,'user_api_key':'test-key','model_for':lambda _:'test-model','json':json}
         exec(compile(ast.Module(body=[function],type_ignores=[]),'<review>','exec'),env)
         for reply,expected in [('PASS',True),('Cannot PASS: proprietary serialization is unavailable.',False),('FAIL: unsupported file.',False)]:
             client.responses.create.return_value.output_text=reply
@@ -186,7 +186,7 @@ class ExportReviewTests(unittest.TestCase):
         function = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == 'validate_llm_review')
         client = Mock(); client.with_options.return_value = client
         client.responses.create.return_value.output_text = 'PASS'
-        env = {'get_openai_client': lambda _: client, 'user_api_key': 'test-key', 'model_for': lambda _: 'test-model'}
+        env = {'get_openai_client': lambda _: client, 'user_api_key': 'test-key', 'model_for': lambda _: 'test-model', 'json': json}
         exec(compile(ast.Module(body=[function], type_ignores=[]), '<review>', 'exec'), env)
         reference = 'Documented CSV import columns and units from the downloaded device manual.'
         self.assertTrue(env['validate_llm_review']('Source;Destination;Volume\nA5;E4;300',
@@ -194,3 +194,16 @@ class ExportReviewTests(unittest.TestCase):
         sent = client.responses.create.call_args.kwargs['input']
         self.assertIn(reference, sent[1]['content'])
         self.assertIn('settings configured in the', sent[0]['content'])
+
+    def test_file_reviewer_receives_the_device_code_verification_evidence(self):
+        tree = ast.parse((ROOT / 'biobot/main_rag.py').read_text())
+        function = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == 'validate_llm_review')
+        client = Mock();client.with_options.return_value=client
+        client.responses.create.return_value.output_text='PASS'
+        env={'get_openai_client':lambda _:client,'user_api_key':'test-key','model_for':lambda _:'test-model','json':json}
+        exec(compile(ast.Module(body=[function],type_ignores=[]),'<review>','exec'),env)
+        verification={'url':'https://maker.example/validate','claim':'Official method simulator checks generated code'}
+        self.assertTrue(env['validate_llm_review']('code',{
+            'name':'Maker Imager 2','code_verification_evidence':[verification]},[],'Make an imaging method')[0])
+        sent=client.responses.create.call_args.kwargs['input'][0]['content']
+        self.assertIn('Official method simulator checks generated code',sent)

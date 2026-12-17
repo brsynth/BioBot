@@ -1,4 +1,4 @@
-"""Monthly rechecks select liquid handlers; daily discovery preserves existing profiles."""
+"""Scheduled rechecks cover verified devices; new-model discovery remains liquid-handler scoped."""
 import importlib.util
 from pathlib import Path
 import sys
@@ -18,8 +18,8 @@ class DailyCatalogUpdateTests(unittest.TestCase):
         self.cursor.fetchone.return_value = {'locked': True}
         self.cursor.fetchall.return_value = [
             {'lookup_key': 'pipettor', 'status': 'ready', 'profile': {'name':'Opentrons OT-2', 'categories': ['Liquid handling'], 'programmable': True, 'is_liquid_handling_robot': True, 'robot_evidence': [{'url':'https://maker.example/manual', 'claim':'Programmable well transfers'}]}},
-            {'lookup_key': 'imager', 'status': 'ready', 'profile': {'categories': ['Imaging']}},
-            {'lookup_key': 'washer', 'status': 'ready', 'profile': {'categories': ['Liquid handling'], 'programmable': True, 'is_liquid_handling_robot': False}},
+            {'lookup_key': 'reader', 'status': 'ready', 'profile': {'categories': ['Analysis & detection']}},
+            {'lookup_key': 'imager', 'status': 'ready', 'profile': {'categories':['Imaging & microscopy'], 'name':'Maker Imager 2', 'identity':{'manufacturer':'Maker','model':'Imager 2'}, 'programmable':True, 'is_liquid_handling_robot':False, 'output_type':'Method file', 'programming_interface':'Documented method API', 'sources':[{'url':'https://maker.example/imager/manual','claim':'Official programming manual'}], 'programmability_evidence':[{'url':'https://maker.example/imager/manual','claim':'Programmable methods'}], 'code_generation_evidence':[{'url':'https://maker.example/imager/api','claim':'Method file format'}], 'code_verification_evidence':[{'url':'https://maker.example/imager/validator','claim':'Official method validator'}]}},
             {'lookup_key': 'candidate', 'status': 'excluded', 'profile': {}},
         ]
         spec = importlib.util.spec_from_file_location('tested_admin_daily', ROOT / 'biobot/admin_console.py')
@@ -41,11 +41,11 @@ class DailyCatalogUpdateTests(unittest.TestCase):
         return next(call.args[1][0] for call in self.cursor.execute.call_args_list
                     if 'SET refresh_profile=TRUE' in call.args[0])
 
-    def test_profile_update_queues_only_liquid_handlers_and_starts_discovery(self):
+    def test_scheduled_profile_update_queues_all_verified_devices_and_starts_discovery(self):
         with patch.dict('os.environ', {'BIOBOT_CATALOG_INITIAL_LIMIT': '5'}):
             count = self.admin.update_device_database(None, 'test-only', liquid_handlers_only=True)
-        self.assertEqual(count, 1)
-        self.assertEqual(self.queued_keys(), ['pipettor'])
+        self.assertEqual(count, 2)
+        self.assertEqual(self.queued_keys(), ['pipettor', 'imager'])
         self.start.assert_called_once_with('test-only', force=True)
         target = next(call.args[1][0] for call in self.cursor.execute.call_args_list
                       if 'target_count=%s' in call.args[0])
@@ -58,7 +58,7 @@ class DailyCatalogUpdateTests(unittest.TestCase):
 
     def test_manual_update_still_queues_all_instruments(self):
         self.assertEqual(self.admin.update_device_database(1, 'test-only'), 4)
-        self.assertEqual(self.queued_keys(), ['pipettor', 'imager', 'washer', 'candidate'])
+        self.assertEqual(self.queued_keys(), ['pipettor', 'reader', 'imager', 'candidate'])
         self.record_attempt.assert_any_call(self.cursor, 'liquid-handler-discovery', source='manual update')
         self.record_attempt.assert_any_call(self.cursor, 'liquid-handler-catalog', source='manual update')
 

@@ -365,12 +365,12 @@ class CatalogAdminTests(unittest.TestCase):
             self.catalog._integrate('legacycandidate','test-key',automatic=True)
         row=self.catalog.find_device('legacycandidate')
         self.assertEqual(row['status'],'excluded')
-        self.assertTrue(any('outside programmable liquid handling robot scope' in line for line in captured.output))
+        self.assertTrue(any('outside the discovery shortlist' in line or 'verified programming' in line for line in captured.output))
         self.geometry.assert_not_called();self.mirror.assert_not_called()
         self.assertEqual(self.admin.devices(),[])
         self.assertEqual(self.client.get('/devices/equipment').json,[])
         # A cached/user request cannot promote an out-of-scope instrument.
-        with self.assertRaisesRegex(ValueError, 'Only programmable liquid handling robots'):
+        with self.assertRaisesRegex(ValueError, 'not yet verified'):
             self.catalog.request_device('legacycandidate','test-key')
 
     def test_old_automatic_inventory_is_retired_but_requested_devices_remain(self):
@@ -590,6 +590,35 @@ class CatalogAdminTests(unittest.TestCase):
         result=self.client.get('/devices/integration-requests').json[0]
         self.assertEqual(result['status'],'integrated')
         self.assertEqual(result['review_note'],'Check the manual transfer controls.')
+
+    def test_admin_review_integrates_non_liquid_instrument_with_code_workflow_evidence(self):
+        identifier=self.integration_request(name='Maker Imager 2')
+        self.login(1)
+        with patch.object(self.server,'_deck_request_context',return_value=('test-only',[])), \
+             patch.object(self.catalog,'resume_device') as resume:
+            self.client.post(f'/admin/devices/integration-requests/{identifier}',json={'action':'recheck','note':'Verify the official method interface.'},headers=self.headers)
+        key=resume.call_args.args[0]
+        profile=copy.deepcopy(PROFILE)
+        evidence=[{'url':'https://maker.example/imager/manual','claim':'This exact model supports programmable imaging methods'}]
+        profile.update({'name':'Maker Imager 2','identity':{'manufacturer':'Maker','model':'Imager 2','variant':''},
+            'is_liquid_handling_robot':False,'robot_evidence':[],
+            'sources':evidence,
+            'programmability_evidence':evidence,
+            'code_generation_evidence':[{'url':'https://maker.example/imager/api','claim':'Official method format and API'}],
+            'code_verification_evidence':[{'url':'https://maker.example/imager/validator','claim':'Official simulator validates generated methods'}],
+            'output_type':'Method file','programming_interface':'Documented method API','features':['Automated imaging'],
+            'categories':['Imaging & microscopy']})
+        self.profile.return_value=profile
+        self.catalog._integrate(key,'test-key')
+        self.assertEqual(self.catalog.find_device(key)['status'],'ready')
+        self.assertIn('Maker Imager 2',[row['device_name'] for row in self.admin.devices()])
+        self.geometry.assert_called_once()
+        # A later scheduled profile/documentation refresh reuses the established evidence
+        # and is not forced through a new integration request.
+        self.catalog._integrate(key,'test-key',check_updates=True,automatic=True)
+        self.assertEqual(self.catalog.find_device(key)['status'],'ready')
+        self.login(2)
+        self.assertEqual(self.client.get('/devices/integration-requests').json[0]['status'],'integrated')
 
     def test_rejected_device_review_survives_startup_and_uses_new_evidence(self):
         key=self.queue()

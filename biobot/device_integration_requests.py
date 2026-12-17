@@ -1,4 +1,4 @@
-"""User appeals for rejected device classifications, reviewed by administrators."""
+"""Exact-model integration requests for unsupported programmable biology devices."""
 from urllib.parse import urlparse
 from psycopg2.extras import Json, RealDictCursor
 import config
@@ -27,7 +27,7 @@ def submit(user_id, data):
     name, reason, url = (data.get(key, '') for key in ('device_name','reason','reference_url'))
     for value, maximum, minimum, message in (
         (name,200,1,'Enter the exact manufacturer and model.'),
-        (reason,4000,10,'Explain why this device qualifies as a programmable liquid handling robot.'),
+        (reason,4000,10,'Describe the documented programming interface and how BioBot could generate and verify code for this device.'),
         (url,2000,0,'The documentation link is too long.')):
         if not isinstance(value,str) or not minimum <= len(value.strip()) <= maximum:
             raise ValueError(message)

@@ -213,6 +213,8 @@ def validate_llm_review(code, handler_config, context_chunks, question):
     from partial_export import IMPORT_SCOPE
     handler_name = handler_config["name"]
     output_type = handler_config.get("output_type", "script")
+    verification_evidence = handler_config.get("code_verification_evidence", [])
+    code_generation_evidence = handler_config.get("code_generation_evidence", [])
 
 
     client = get_openai_client(user_api_key).with_options(timeout=120, max_retries=0)
@@ -236,6 +238,9 @@ RESPONSE FORMAT:
 
 Reject refusal prose, instructions masquerading as code, guessed proprietary formats, or claims to use an unavailable exporter/simulator.
 Check documented import compatibility and operational meaning. Minor presentation issues are not failures.
+Use the device's source-backed code-generation and code-verification references below. Apply a documented simulator, validator, syntax checker, or verification procedure when BioBot can run it; otherwise compare the output against the cited official procedure and documentation. Do not claim a verification step was run when it was not.
+Code-generation evidence: {json.dumps(code_generation_evidence)}
+Code-verification evidence: {json.dumps(verification_evidence)}
 {IMPORT_SCOPE}
 Only return PASS when the requested file genuinely meets its stated scope."""
             },
@@ -317,7 +322,7 @@ def run_query_and_fix(question, chunks, chunk_sources, index, handler_config, ma
     retrieved_sources = [chunk_sources[i] for i in I.tolist()[0]]
 
     context = "\n\n".join(retrieved_chunks)
-    context += "\nCurrent local device profile (including administrator corrections):\n" + json.dumps({key: handler_config.get(key) for key in ("features", "constraints", "output_type", "output_format", "programming_interface")})
+    context += "\nCurrent local device profile (including administrator corrections):\n" + json.dumps({key: handler_config.get(key) for key in ("features", "constraints", "output_type", "output_format", "programming_interface", "programmability_evidence", "code_generation_evidence", "code_verification_evidence")})
     handler_name = handler_config["name"]
     log("REQUEST", question)
     log("HANDLER", json.dumps({k: handler_config.get(k) for k in ("name", "validation_strategy", "simulate_cmd", "output_type", "file_extension")}, indent=2))
@@ -456,7 +461,7 @@ def design_protocol(question, chunks, index, handler_config, max_attempts=3, pos
     limits = f"{handler_config['name']} specifications, limits, requirements and compatible labware"
     found = [i for query in (question, limits) for i in index.search(np.array([get_text_embedding_with_retry(query)]), k=5)[1].tolist()[0]]
     context = "\n\n".join(chunks[i] for i in dict.fromkeys(found))
-    context += "\nCurrent local device profile (including administrator corrections):\n" + json.dumps({key: handler_config.get(key) for key in ("features", "constraints", "output_type", "output_format", "programming_interface")})
+    context += "\nCurrent local device profile (including administrator corrections):\n" + json.dumps({key: handler_config.get(key) for key in ("features", "constraints", "output_type", "output_format", "programming_interface", "programmability_evidence", "code_generation_evidence", "code_verification_evidence")})
     prompt = (f"Documentation for {handler_config['name']}:\n---\n{context}\n---\n"
               f"Write this request as a protocol for BioBot's simulator; device code is generated later.\n{protocol_lang.LANGUAGE_SPEC}\n"
               + WORKSPACE_GUIDANCE + '\n' + QUESTION_SCHEMA + '\n'

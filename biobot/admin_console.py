@@ -1,6 +1,6 @@
 """Validated account and device maintenance; callers enforce administrator access."""
 from automatic_discovery import automatic_shortlisted, incomplete_outside_shortlist
-from equipment_categories import categories_for, clean_categories, is_liquid_handling_robot
+from equipment_categories import categories_for, clean_categories, is_programmable_biology_device
 
 import json
 import os
@@ -185,7 +185,7 @@ def devices(include_pending_scope=False):
         verified_profile = _local_profile(row['device_id'], profiles, row['profile'])
         scope_pending = ('is_liquid_handling_robot' not in verified_profile
                          and row['status']=='ready' and row['device_id'] in layout_ids)
-        if not is_liquid_handling_robot(verified_profile) and not (include_pending_scope and scope_pending):
+        if not is_programmable_biology_device(verified_profile) and not (include_pending_scope and scope_pending):
             continue
         profile = {} if row['reset_layout'] else verified_profile
         result.append({'key': row['lookup_key'], 'device_id': row['device_id'], 'device_name': row['device_name'] or row['requested_name'],
@@ -197,7 +197,7 @@ def devices(include_pending_scope=False):
         if row['device_id'] in seen:
             continue
         profile = _local_profile(row['device_id'], profiles)
-        if not is_liquid_handling_robot(profile):
+        if not is_programmable_biology_device(profile):
             continue
         result.append({'key': lookup_key(row['device_name']), 'device_id': row['device_id'], 'device_name': row['device_name'],
                        'identity': profile.get('identity') or {}, 'has_layout': True, 'status': 'local', 'features': profile.get('features', []), 'search_terms': profile.get('search_terms', []), 'categories': categories_for(profile), 'constraints': profile.get('constraints', []),
@@ -309,8 +309,9 @@ def update_device_database(actor, api_key, liquid_handlers_only=False, recheck_e
             cursor.execute('SELECT lookup_key,status,profile,requested_name,device_name FROM device_catalog_jobs WHERE canonical_key IS NULL ORDER BY lookup_key')
             devices = cursor.fetchall()
             if liquid_handlers_only:
-                devices = [row for row in devices
-                           if is_liquid_handling_robot(row['profile']) and automatic_shortlisted(row)]
+                # The scheduled profile refresh covers every already verified device.
+                # Only the subsequent new-model search is restricted to liquid handlers.
+                devices = [row for row in devices if is_programmable_biology_device(row['profile'])]
             keys = [row['lookup_key'] for row in devices] if recheck_existing else []
             for key in keys:
                 cursor.execute('SELECT pg_try_advisory_xact_lock(hashtextextended(%s,0)) AS locked', ('catalog-device:' + key,))
@@ -371,7 +372,7 @@ def sanitize_device_database(actor=None, cursor=None, incomplete_only=False):
                            [identifier,name,profile.get('name'),*(profile.get('aliases') or [])] if value))
         protected_count=sum(row['lookup_key'] in protected_keys for row in jobs)
         rejected = [row for row in jobs if row['lookup_key'] not in protected_keys and (incomplete_outside_shortlist(row)
-                    or (not incomplete_only and not is_liquid_handling_robot(_local_profile(row['device_id'], profiles, row['profile']))
+                    or (not incomplete_only and not is_programmable_biology_device(_local_profile(row['device_id'], profiles, row['profile']))
                         and ((row['profile'] or {}).get('is_liquid_handling_robot') is False
                              or (row['status']!='ready' and not row['on_demand'] and not row.get('review_context')))))]
         preserved_count=len(jobs)-len(rejected)
@@ -409,7 +410,7 @@ def sanitize_device_database(actor=None, cursor=None, incomplete_only=False):
                       if not incomplete_only
                       and row['device_id'] not in known_ids
                       and not protected_asset(row['device_id'],row['device_name'])
-                      and not is_liquid_handling_robot(_local_profile(row['device_id'], profiles))}
+                      and not is_programmable_biology_device(_local_profile(row['device_id'], profiles))}
         # Startup removes shared database entries but keeps downloaded files for on-demand reuse.
         identifiers |= orphan_ids
         # Database verification takes precedence over older cached handler metadata.
@@ -422,7 +423,7 @@ def sanitize_device_database(actor=None, cursor=None, incomplete_only=False):
             canonical_id = profile.get('canonical_device_id')
             if (identifier in identifiers or canonical_id in identifiers
                     or (identifier not in retained_ids and canonical_id not in retained_ids
-                        and not is_liquid_handling_robot(profile))):
+                        and not is_programmable_biology_device(profile))):
                 removed_profiles[identifier] = profile
         identifiers |= set(removed_profiles)
         ids = sorted(identifiers)

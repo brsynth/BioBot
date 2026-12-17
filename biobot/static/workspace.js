@@ -137,7 +137,7 @@
     window.setInspectorVisible?.(inspector.hidden);
   });
   function renderLandingQuestion() {
-    document.getElementById("landing-question").textContent = "Which programmable liquid handling robot would you like to use?";
+    document.getElementById("landing-question").textContent = "Which programmable biology instrument would you like to use?";
     userInputElem.setAttribute("aria-label", "Device manufacturer, model or description");
   }
   async function selectLandingDevice(name, trusted = false, prompt = name) {

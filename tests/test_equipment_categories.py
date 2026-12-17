@@ -72,3 +72,20 @@ class RobotScopeTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertFalse(is_liquid_handling_robot(profile))
                 self.assertFalse(is_liquid_handling_robot({**profile, 'is_liquid_handling_robot':False}))
+
+    def test_non_liquid_devices_require_official_code_lifecycle_evidence(self):
+        from equipment_categories import is_programmable_biology_device
+        evidence = [{'url':'https://maker.example/manual', 'claim':'Official exact-model documentation'}]
+        profile = {'programmable':True, 'is_liquid_handling_robot':False,
+                   'identity':{'manufacturer':'Maker','model':'Model7'},
+                   'output_type':'Method file', 'programming_interface':'Documented method API',
+                   'sources':evidence, 'programmability_evidence':[{'url':'https://maker.example/manual', 'claim':'This exact model supports programmable methods'}],
+                   'code_generation_evidence':[{'url':'https://maker.example/manual', 'claim':'Official method file format and programming API'}],
+                   'code_verification_evidence':[{'url':'https://maker.example/validator', 'claim':'Official simulator validates the generated methods'}]}
+        self.assertTrue(is_programmable_biology_device(profile))
+        for field in ('programmability_evidence','code_generation_evidence','code_verification_evidence'):
+            with self.subTest(field=field):
+                self.assertFalse(is_programmable_biology_device({**profile,field:[]}))
+        self.assertFalse(is_programmable_biology_device({**profile,'programming_interface':''}))
+        self.assertFalse(is_programmable_biology_device({**profile,'identity':{'manufacturer':'Maker'}}))
+        self.assertFalse(is_programmable_biology_device({**profile,'code_verification_evidence':evidence}))
