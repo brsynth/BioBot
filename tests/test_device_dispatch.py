@@ -46,7 +46,7 @@ class DeviceDispatchTests(unittest.TestCase):
     def test_combined_protocol_and_device_preserve_the_models_intent_assessment(self):
         self.client({'status':'valid','scope':'model','manufacturer':'Maker','model':'Model 10',
                      'device_id':'maker_model10','name':'Maker Model 10',
-                     'is_programmable_biology_device':True,'has_protocol_request':True})
+                     'is_liquid_handling_robot':True,'has_protocol_request':True})
         result = engine.dispatch_device('Dilute DNA on Maker Model 10', [], 'test-key')
         self.assertEqual(result['name'], 'Maker Model 10')
         self.assertTrue(result['has_protocol_request'])

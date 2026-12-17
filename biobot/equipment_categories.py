@@ -56,17 +56,16 @@ def require_discovered_categories(profile):
     return {**profile, 'categories': categories}
 
 
-ROBOT_SCOPE = """Support only programmable liquid handling robots whose primary function is automated,
-user-programmable transfer of liquids between addressable source and destination wells or vessels.
-Include robotic pipetting workstations and programmable acoustic liquid-transfer robots.
-Require documented control over transfers (sources, destinations and volumes), using methods,
-protocol files, commands or an API. A programmable display, fixed dispensing cycle, or generic
-integration interface alone is insufficient. Exclude manual/electronic handheld pipettes,
-fixed-head assisted pipettors without programmable source-to-destination transfers, media/Petri-dish
-fillers, bulk-only reagent dispensers, plate washers, pumps, and instruments whose primary function
-is measurement, imaging, thermal processing or other non-liquid-transfer work. Do not infer robotic
-liquid-transfer capability merely from dispensing or a Liquid handling category. On-demand support is based on documented capabilities; automatic discovery has a separate platform
-shortlist. Require evidence for this exact physical model from official documentation."""
+ROBOT_SCOPE = """BioBot supports exact programmable biology instruments. For liquid handlers, require
+automated, user-programmable transfer of liquids between addressable source and destination wells or
+vessels, with documented control over sources, destinations and volumes. Do not infer this from a
+Liquid handling category, dispensing, or a generic interface. Other programmable biology instruments
+may be considered only through an administrator-reviewed, exact-model integration request, and only
+when official documentation establishes the programming interface, how BioBot can generate the
+device's code or method, and how that code can be checked (for example with an official simulator,
+validator, or documented verification procedure). A programmable display or fixed cycle is not enough.
+Require evidence for this exact physical model from official documentation. General market discovery
+remains limited to the separate liquid-handler shortlist."""
 
 
 def is_liquid_handling_robot(profile):
@@ -92,7 +91,65 @@ def is_liquid_handling_robot(profile):
 
 
 class DeviceScopeRejected(ValueError):
-    """An identified model failed the robot-scope check and may be appealed."""
-    def __init__(self, device, message='Only programmable liquid handling robots are supported. This device is outside that scope.'):
+    """An identified model failed the capability check and may be submitted for review."""
+    def __init__(self, device, message='This device is not yet verified as a supported programmable biology instrument.'):
         super().__init__(message)
         self.device = device.strip()[:200]
+
+
+def _official_evidence_list(value, manufacturer=None):
+    """Evidence must point to a manufacturer-matching source and make a concrete claim."""
+    from urllib.parse import urlparse
+    if not isinstance(value, list) or not value:
+        return False
+    vendor_terms = []
+    if isinstance(manufacturer, str):
+        vendor_terms = [term for term in re.findall(r'[a-z0-9]+', manufacturer.casefold())
+                        if len(term) >= 4 and term not in {'life', 'science', 'sciences', 'company', 'technologies', 'technology', 'laboratory', 'laboratories', 'systems', 'group', 'limited', 'ltd'}]
+    for source in value:
+        if not isinstance(source, dict) or not isinstance(source.get('claim'), str) or not source['claim'].strip():
+            continue
+        try:
+            url = urlparse(source.get('url', ''))
+        except (ValueError, TypeError, AttributeError):
+            continue
+        if (url.scheme in {'http', 'https'} and url.hostname
+                and (not vendor_terms or any(term in (url.hostname + url.path).casefold() for term in vendor_terms))):
+            return True
+    return False
+
+
+def _evidence_claims(value):
+    if not isinstance(value, list):
+        return []
+    return [item['claim'].casefold() for item in value
+            if isinstance(item, dict) and isinstance(item.get('claim'), str) and item['claim'].strip()]
+
+
+def is_programmable_biology_device(profile):
+    """Verified catalog eligibility; non-liquid devices need evidence for the full code lifecycle."""
+    if is_liquid_handling_robot(profile):
+        return True
+    if not isinstance(profile, dict) or profile.get('programmable') is not True:
+        return False
+    if profile.get('is_liquid_handling_robot') is not False:
+        return False
+    identity = profile.get('identity')
+    if not isinstance(identity, dict) or not identity.get('manufacturer') or not identity.get('model'):
+        return False
+    if not isinstance(profile.get('output_type'), str) or not profile['output_type'].strip():
+        return False
+    if not isinstance(profile.get('programming_interface'), str) or not profile['programming_interface'].strip():
+        return False
+    manufacturer = identity.get('manufacturer')
+    if not _official_evidence_list(profile.get('sources'), manufacturer):
+        return False
+    evidence_fields = ('programmability_evidence', 'code_generation_evidence', 'code_verification_evidence')
+    if not all(_official_evidence_list(profile.get(field), manufacturer) for field in evidence_fields):
+        return False
+    programmable_claims = _evidence_claims(profile['programmability_evidence'])
+    generation_claims = _evidence_claims(profile['code_generation_evidence'])
+    verification_claims = _evidence_claims(profile['code_verification_evidence'])
+    return (any(re.search(r'programm|automati|method|command|api|sdk|software|control', claim) for claim in programmable_claims)
+            and any(re.search(r'format|method|program|command|api|sdk|code|script|protocol', claim) for claim in generation_claims)
+            and any(re.search(r'simulat|validat|verif|test|check|compil|syntax|execut|editor|procedur|inspect|review', claim) for claim in verification_claims))
