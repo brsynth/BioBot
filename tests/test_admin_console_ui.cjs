@@ -18,6 +18,7 @@ function setup({users = [{id:1,first_name:'First',email:'admin@example.test',adm
     contains(node) {return this===node || this.children.some(child=>child.contains(node));}
     addEventListener(name,fn) {this.events[name]=fn;}
     setAttribute(key,value) {this.attributes[key]=value;}
+    querySelectorAll(tag) {return this.children.flatMap(child=>[...(child.tagName===tag?[child]:[]),...child.querySelectorAll(tag)]);}
   }
   const elements=new Map();
   const get=id=>{if(!elements.has(id)) elements.set(id,new Element());return elements.get(id);};
@@ -60,7 +61,7 @@ function setup({users = [{id:1,first_name:'First',email:'admin@example.test',adm
         if(options.method==='PATCH'&&!state.modelError) {
           const body=JSON.parse(options.body);
           for(const role of state.models.roles) {
-            if(body[role.role]) role.model=body[role.role];
+            if(body[role.role]) {role.model=body[role.role];role.is_configured=true;}
             if(body.updates?.[role.role]) role.auto_update=body.updates[role.role];
           }
         }
@@ -337,21 +338,61 @@ test('model update policies show per task and persist independently of manual se
   assert.match(w.get('admin-feedback').textContent,/Unable to save/);
 });
 
-test('model dropdowns put newer releases first without pinning the selected model or default',async()=>{
-  const w=setup({models:{roles:[{role:'main',label:'Main model',model:'gpt-5.4',default:'gpt-4o-mini'}],catalog:{models:[
+test('model cards preserve selected older model and show exactly one role-specific recommendation',async()=>{
+  const w=setup({models:{roles:[
+    {role:'main',label:'Main model',model:'gpt-5.4',is_configured:true,default:'gpt-6.2-sol',
+      choices:['gpt-6.2-sol','gpt-6-luna','gpt-6-astra'],recommended_model:'gpt-6.2-sol'},
+    {role:'documentation',label:'Documentation model',model:'gpt-6-luna',default:'gpt-6-luna',
+      choices:['gpt-6.2-sol','gpt-6-luna','gpt-6-astra'],recommended_model:'gpt-6-luna'}
+  ],catalog:{models:[
     {id:'gpt-5.4',released_at:'2026-03-05'},
-    {id:'gpt-5.4-mini',released_at:'2026-03-17'},
     {id:'gpt-6.2-sol',released_at:'2026-10-01'},
-    {id:'gpt-4o-mini',released_at:'2024-07-18'},
-    {id:'gpt-9-sol'},{id:'gpt-10-sol'}
+    {id:'gpt-6-luna',released_at:'2026-09-01'},
+    {id:'gpt-6-astra',released_at:'2026-09-01'},
+    {id:'gpt-6-healthcare',released_at:'2026-11-01'}
   ]}}});
   w.context.window.adminConsole.selectTab('models');await tick();
-  const row=w.get('admin-models').children.find(child=>child.children[0]?.textContent==='Main model');
-  const select=row.children.find(child=>child.attributes['aria-label']==='Main model model');
-  assert.deepEqual(select.children.map(option=>option.value),[
-    'gpt-6.2-sol','gpt-5.4-mini','gpt-5.4','gpt-4o-mini','gpt-10-sol','gpt-9-sol'
+  const cards=label=>w.get('admin-models').children.find(child=>child.children[0]?.textContent===label)
+    .querySelectorAll('button');
+  const selected=buttons=>buttons.filter(button=>button.attributes['aria-pressed']==='true');
+  const recommended=buttons=>buttons.filter(button=>w.text(button).includes('Recommended'));
+  const main=cards('Main model');
+  assert.deepEqual(main.map(button=>button.children[0].textContent),[
+    'gpt-6.2-sol','gpt-6-luna','gpt-6-astra','gpt-5.4'
   ]);
-  assert.equal(select.value,'gpt-5.4');
+  assert.equal(selected(main).length,1);
+  assert.match(w.text(selected(main)[0]),/gpt-5.4.*Configured/);
+  assert.equal(recommended(main).length,1);
+  assert.match(w.text(recommended(main)[0]),/gpt-6.2-sol/);
+  const doc=cards('Documentation model');
+  assert.equal(recommended(doc).length,1);
+  assert.equal(recommended(doc)[0],selected(doc)[0]);
+  assert.match(w.text(selected(doc)[0]),/In use/);
+  for(const choice of [...main,...doc]) assert.doesNotMatch(w.text(choice), /default/i);
+  await main[1].events.click();
+  assert.deepEqual(JSON.parse(w.calls.find(call=>call.options.method==='PATCH').options.body),{main:'gpt-6-luna'});
+  assert.match(w.text(selected(cards('Main model'))[0]),/gpt-6-luna/);
+  assert.match(w.text(recommended(cards('Main model'))[0]),/gpt-6.2-sol/);
+  await selected(cards('Documentation model'))[0].events.click();
+  assert.match(w.text(selected(cards('Documentation model'))[0]),/Configured/);
+});
+
+test('model cards show provisional recommended badge when catalog metadata is incomplete',async()=>{
+  const w=setup({models:{roles:[{role:'main',label:'Main model',model:'gpt-5.4',is_configured:true,
+    choices:['gpt-6-sol','gpt-6-luna'],recommended_model:'gpt-6-sol',recommendation_basis:'relative_price'}],
+    descriptions:{'gpt-6-sol':'Strong at coding and multi-step workflows.', 'gpt-6-luna':'Efficient for focused tasks.'},
+    catalog:{models:[]}}});
+  w.context.window.adminConsole.selectTab('models');await tick();
+  const choices=w.get('admin-models').querySelectorAll('button');
+  const recommended=choices.filter(button=>w.text(button).includes('Recommended'));
+  assert.equal(recommended.length,1);
+  assert.match(w.text(recommended[0]),/gpt-6-sol/);
+  assert.match(w.text(recommended[0]),/Strong at coding and multi-step workflows/);
+  assert.match(w.text(choices.find(button=>w.text(button).includes('gpt-6-luna'))), /Efficient for focused tasks/);
+  assert.doesNotMatch(w.text(recommended[0]),/Provisional:/);
+  const badge=recommended[0].children.flatMap(child=>child.children).find(child=>child.textContent==='Recommended');
+  assert.match(badge.title,/Provisional: estimated tier from relative token prices/);
+  assert.equal(recommended[0].attributes['aria-pressed'],'false');
 });
 
 test('Users tab saves separate zero and unlimited daily allowances', async () => {

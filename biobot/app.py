@@ -807,7 +807,8 @@ def admin_models_refresh():
         key = api_key or get_api_key(required=False)
         if not key:
             return jsonify({"error": "Add an OpenAI API key first."}), 400
-        model_settings.refresh_catalog(key, force=True)
+        if model_settings.refresh_catalog(key, force=True) is None:
+            return jsonify({"error": "A model catalog refresh is already running. Wait for it to complete, then refresh the page."}), 409
         return jsonify(model_settings.settings())
     except Exception as error:
         app.logger.exception("OpenAI model catalog refresh failed")

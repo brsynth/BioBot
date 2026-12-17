@@ -129,10 +129,35 @@ From the command line, grant access to an existing account with `./grant-admin.s
 
 ### Model settings
 
-In **Administration → Models**, select the model for each task. The Documentation
-model defaults to `gpt-6-luna`. Existing explicit administrator selections are
-preserved. Automatic updates are off by default and can be enabled separately for
-Main, Light and Documentation:
+In **Administration → Models**, select a model for each task from the latest
+stable generation available to the installation's key, keeping the latest release
+in each relevant tier and specialization. The catalog uses
+official model documentation to display a short description for each model (fetched
+independently from the public model index, even if the price lookup fails). The
+bundled dated model-description reference cache supplies descriptions before the
+first successful refresh or when the provider is unreachable. It never affects
+model selection, recommendations or pricing. BioBot uses the official sources
+to distinguish general-purpose models from task specializations. General-purpose models are considered for every compatible task;
+specialized models are offered only for matching BioBot work such as code
+generation, classification or documentation research. Recommendations use each
+task's minimum capability level and prefer the least powerful model that meets it,
+then task specialization and lower published token prices. Main requires high
+capability for constrained code generation and cross-validation; Documentation
+requires balanced capability for finding and reading official sources and extracting
+constraints; Light requires fast capability for classification and quick checks.
+Known general-purpose aliases remain selectable while catalog metadata is incomplete;
+the Recommended badge prefers documented task suitability and sufficient capability.
+If metadata is incomplete, provisional advice uses available capability information
+or relative token prices as a rough tier proxy; hover over Recommended to see the basis.
+The Recommended model is also the runtime default when no explicit model has
+been configured, including when the recommendation is provisional. Explicit
+selections take precedence; click the recommended model to pin it if desired.
+If no eligible catalog model exists, the built-in fallback is used.
+Missing information is fetched during catalog refresh.
+The catalog rules use shared model metadata, release dates and capability labels,
+rather than fixed recommendations for particular model versions. Existing selections are preserved even when
+older than the latest releases. Automatic updates are off by default and can be
+enabled separately for explicitly configured Main, Light and Documentation models:
 
 - **Off:** keep the selected model.
 - **Same price or cheaper:** choose a newer model in the same class only when

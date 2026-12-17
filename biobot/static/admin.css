@@ -57,6 +57,18 @@
 .admin-survey-table dt {font-weight:600;margin-top:12px}
 .admin-survey-table dd {margin:4px 0 12px;white-space:pre-wrap}
 .admin-survey-table time {display:block;min-width:130px}
+.admin-model-choices {display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:9px;margin:18px 0 12px}
+.admin-model-choice {position:relative;display:grid;gap:5px;min-height:74px;padding:12px 14px;border:1px solid var(--border-color);border-radius:7px;background:#fbfdfc;color:var(--text-primary);text-align:left;cursor:pointer}
+.admin-model-choice:hover {border-color:#82b5a4;background:#f4faf7}
+.admin-model-choice.is-selected {border-color:#176a54;background:#edf7f2;box-shadow:inset 0 0 0 1px #176a54}
+.admin-model-choice:disabled {opacity:.6;cursor:wait}
+.admin-model-choice-name {font-size:13px;font-weight:600;overflow-wrap:anywhere;padding-right:14px}
+.admin-model-choice-description {font-size:12px;line-height:1.45;color:var(--text-primary);overflow-wrap:anywhere}
+.admin-model-choice-price {font-size:11px;color:var(--text-secondary)}
+.admin-model-badges {display:flex;flex-wrap:wrap;gap:5px;align-items:center}
+.admin-model-selected, .admin-model-recommended {padding:2px 7px;border-radius:20px;font-size:10px;font-weight:600;white-space:nowrap}
+.admin-model-recommended {background:#d9f0e5;color:#176a54}
+.admin-model-selected {background:#e8eef0;color:#52676c}
 .admin-survey-history > details {margin-left:12px;padding-left:10px;border-left:2px solid var(--border-color)}
 .admin-survey-task {max-height:7.5em;overflow-y:auto;white-space:pre-wrap;font-size:11px;opacity:.85}
 .admin-survey-code {max-width:340px;max-height:300px;overflow:auto;white-space:pre;font-size:11px;padding:12px;background:var(--bg-secondary)}
