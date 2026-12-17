@@ -601,13 +601,17 @@
     box.replaceChildren();
     const checked = data.catalog?.checked_at ? new Date(data.catalog.checked_at).toLocaleString() : 'never';
     box.appendChild(node('p', `Prices in USD per 1M tokens (input · cached input · output), Standard tier, from OpenAI's pricing page. Last checked: ${checked}.`, 'admin-help'));
+    box.appendChild(node('p', 'Choices show the latest generation of general-purpose or task-specific models. The selected model stays available, even if older. Recommended is used when no model is explicitly configured. Recommendations are provisional if metadata is incomplete.', 'admin-help'));
     if (data.catalog?.price_error) box.appendChild(node('p', `Prices could not be updated (${data.catalog.price_error}); the last known prices are shown. The next automatic attempt is in 24 hours; you can also refresh manually.`, 'is-error'));
+    if (data.catalog?.description_error) box.appendChild(node('p', `The official model description index could not be fetched (${data.catalog.description_error}). Cached reference descriptions are retained.`, 'is-error'));
     for (const role of data.roles) {
       const row = card(role.label, role.detail);
-      const select = node('select'); select.setAttribute('aria-label', `${role.label} model`);
-      const ids = [...new Set([role.model, role.default, ...models.map(model => model.id)])]
+      const recommended = role.recommended_model;
+      const ids = [...new Set([...(role.choices || []), role.model].filter(Boolean))]
         .sort((a, b) => releaseDate(b).localeCompare(releaseDate(a))
           || b.localeCompare(a, undefined, {numeric:true, sensitivity:'base'}));
+      const choices = node('div', undefined, 'admin-model-choices');
+      if (!recommended) row.appendChild(node('p', 'No recommendation could be verified from the current catalog. Refresh models and prices to update the metadata.', 'admin-help'));
       for (const id of ids) {
         const exact = models.find(model => model.id === id);
         const family = models.find(model => model.id === id.replace(/-\d{4}-\d{2}-\d{2}$/, ''));
@@ -616,13 +620,43 @@
           cached_input: exact?.cached_input ?? family?.cached_input,
           output: exact?.output ?? family?.output,
         } : null;
-        const label = `${id}${id === role.default ? ' (default)' : ''}${info ? ` — ${price(info.input)} · ${price(info.cached_input)} · ${price(info.output)}` : ''}`;
-        select.append(new Option(label, id, false, id === role.model));
+        const choice = node('button', undefined, `admin-model-choice${id === role.model ? ' is-selected' : ''}`);
+        choice.type = 'button'; choice.setAttribute('aria-pressed', String(id === role.model));
+        const name = node('span', id, 'admin-model-choice-name');
+        choice.appendChild(name);
+        choice.appendChild(node('span', data.descriptions?.[id] || 'No official model description in the local catalog.', 'admin-model-choice-description'));
+        if (info) choice.appendChild(node('span', `${price(info.input)} · ${price(info.cached_input)} cached · ${price(info.output)}`, 'admin-model-choice-price'));
+        const badges = node('div', undefined, 'admin-model-badges');
+        if (id === recommended) {
+          const badge = node('span', 'Recommended', 'admin-model-recommended');
+          badges.appendChild(badge);
+          const explanations = {
+            partial_capability: 'Provisional: documented capability; compatibility metadata incomplete.',
+            below_target: 'Provisional: strongest available model; below the desired capability.',
+            relative_price: 'Provisional: estimated tier from relative token prices; capability not verified.',
+            limited_metadata: 'Provisional: insufficient metadata to compare model performance.'
+          };
+          const explanation = explanations[role.recommendation_basis];
+          if (explanation) badge.title = explanation;
+        }
+        if (id === role.model) {
+          const currentLabel = role.is_configured ? 'Configured' : 'In use';
+          badges.appendChild(node('span', currentLabel, `admin-model-selected${role.is_configured ? '' : ' is-default'}`));
+        }
+        if (badges.children.length) choice.appendChild(badges);
+        choice.addEventListener('click', async () => {
+          if (id === role.model && role.is_configured) return;
+          choices.querySelectorAll('button').forEach(button => {button.disabled = true;});
+          try {
+            renderModels(await api('/admin/models', 'PATCH', {[role.role]: id}));
+            message(`${role.label} set to ${id}.`);
+          } catch (error) {
+            message(error.message, true);
+            choices.querySelectorAll('button').forEach(button => {button.disabled = false;});
+          }
+        });
+        choices.appendChild(choice);
       }
-      select.addEventListener('change', async () => {
-        try {renderModels(await api('/admin/models', 'PATCH', {[role.role]: select.value})); message(`${role.label} set to ${select.value}.`);}
-        catch (error) {message(error.message, true); select.value = role.model;}
-      });
       const policy = node('select');
       policy.setAttribute('aria-label', `${role.label} automatic updates`);
       for (const [value, label] of [['off', 'Off — keep the selected model'],
@@ -638,10 +672,10 @@
       });
       const policyLabel = node('label', 'Automatic updates');
       policyLabel.appendChild(policy);
-      row.append(select, node('p', `Model class: ${role.model_class || 'unverified — automatic changes are skipped'}.`, 'admin-help'), policyLabel);
+      row.append(choices, node('p', `Model class: ${role.model_class || 'unverified — automatic changes are skipped'}.`, 'admin-help'), policyLabel);
       box.appendChild(row);
     }
-    box.appendChild(node('p', 'Automatic updates run after the daily catalog refresh or a manual refresh. Only newer, stable, available models in the same class are eligible. Documentation and main models must support web search. “Same price or cheaper” requires no increase in input, output or published cached-input rates. Missing prices or unverified equivalence keep the current model.', 'admin-help'));
+    box.appendChild(node('p', 'Automatic updates of configured models run after the daily catalog refresh or a manual refresh. Unconfigured roles follow Recommended. Only newer, stable, available models in the same class are eligible. Documentation and main models must support web search. “Same price or cheaper” requires no increase in input, output or published cached-input rates. Missing prices or unverified equivalence keep the current model.', 'admin-help'));
     const keyRow = card('Default API key', data.system_key
       ? `Used for every user without their own key. Stored encrypted; ends with …${data.system_key.last4}.`
       : 'Used for every user without their own key. None set here: the deployment secret or environment key applies, if any.');
@@ -662,7 +696,9 @@
       const response = await fetch('/admin/models/refresh', {method:'POST', headers:{'Content-Type':'application/json','X-CSRF-Token':token}, body:'{}'});
       const result = await response.json();
       if (!response.ok) throw Error(result.error || 'Could not refresh the models.');
-      renderModels(result); message('Models and prices updated.');
+      renderModels(result);
+      const incomplete = result.catalog?.price_error || result.catalog?.description_error;
+      message(incomplete ? 'Model catalog partially updated. See details below.' : 'Models, descriptions and prices updated.', Boolean(incomplete));
     } catch (error) {message(error.message, true);}
     finally {document.getElementById('admin-refresh-models').disabled = false;}
   });
